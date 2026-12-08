@@ -18,6 +18,12 @@ import java.util.List;
  * value was observed earlier in the same uninterrupted session, the drop is exactly one day, and
  * the session has been settled for {@link #SETTLE_SECONDS}. Drops noticed at login, after a world
  * hop or after a reconnect are recorded but rejected, because their real time is unknown.
+ *
+ * <p>A membership activation seen live (0 days confirmed, then days appear in the same session) gives a
+ * PROVISIONAL estimate: activation time + reported days, on the unverified assumption that the day
+ * counter ticks down at the activation's time of day. The activation is never a rollover observation;
+ * the first accepted rollover re-anchors the estimate, two consistent ones make it ESTIMATED, and any
+ * disagreement with the game drops the activation (back to whole days).
  */
 final class SmartTracker
 {
@@ -25,6 +31,8 @@ final class SmartTracker
 	{
 		/** No accepted rollover yet. */
 		LEARNING,
+		/** Live activation seen, fewer than two accepted rollovers: a provisional estimate. */
+		PROVISIONAL,
 		/** One accepted rollover: time of day known, model not yet confirmed. */
 		ROLLOVER_OBSERVED,
 		/** Two or more accepted rollovers at a consistent time of day, no contradiction. */
@@ -80,6 +88,10 @@ final class SmartTracker
 
 	private final List<Observation> observations = new ArrayList<>();
 	private boolean contradicted;
+	/** When a live membership activation was seen (epoch seconds), or 0. */
+	private long activationEpoch;
+	/** Days the game reported at that activation. */
+	private int activationDays;
 
 	static Change classify(int previousDays, int newDays)
 	{
@@ -136,6 +148,26 @@ final class SmartTracker
 	{
 		observations.clear();
 		contradicted = false;
+		clearActivation();
+	}
+
+	/** Starts a new membership period from a live activation: forgets everything else. */
+	void recordActivation(long epochSecond, int days)
+	{
+		reset();
+		activationEpoch = epochSecond;
+		activationDays = days;
+	}
+
+	long getActivationEpoch()
+	{
+		return activationEpoch;
+	}
+
+	private void clearActivation()
+	{
+		activationEpoch = 0;
+		activationDays = 0;
 	}
 
 	List<Observation> getObservations()
@@ -161,7 +193,8 @@ final class SmartTracker
 		Observation latest = latestAccepted();
 		if (latest == null)
 		{
-			return contradicted ? Confidence.INSUFFICIENT_DATA : Confidence.LEARNING;
+			return contradicted ? Confidence.INSUFFICIENT_DATA
+				: activationEpoch > 0 ? Confidence.PROVISIONAL : Confidence.LEARNING;
 		}
 		if (contradicted)
 		{
@@ -174,22 +207,28 @@ final class SmartTracker
 				return Confidence.INSUFFICIENT_DATA;
 			}
 		}
-		return acceptedCount() >= 2 ? Confidence.ESTIMATED : Confidence.ROLLOVER_OBSERVED;
+		if (acceptedCount() >= 2)
+		{
+			return Confidence.ESTIMATED;
+		}
+		return activationEpoch > 0 ? Confidence.PROVISIONAL : Confidence.ROLLOVER_OBSERVED;
 	}
 
 	/**
 	 * Estimated end of membership: the latest accepted rollover plus the days the game reported right
 	 * after it. A fixed timestamp, so a counter that updates a little late cannot push it a day
-	 * further (fixed in V1.1.4). -1 when the model is not supported by observations.
+	 * further (fixed in V1.1.4). A provisional estimate uses the activation until the first accepted
+	 * rollover replaces it. -1 when the model is not supported by observations.
 	 */
 	long estimatedExpiry()
 	{
-		if (confidence() != Confidence.ESTIMATED)
+		Confidence confidence = confidence();
+		if (confidence != Confidence.ESTIMATED && confidence != Confidence.PROVISIONAL)
 		{
 			return -1;
 		}
 		Observation latest = latestAccepted();
-		return latest.epochSecond + latest.newDays * DAY;
+		return latest != null ? latest.epochSecond + latest.newDays * DAY : activationEpoch + activationDays * DAY;
 	}
 
 	/**
@@ -205,12 +244,46 @@ final class SmartTracker
 			return NO_ESTIMATE;
 		}
 		long remaining = expiry - nowEpochSecond;
-		long expectedDays = Math.max(0, Math.floorDiv(remaining + DAY - 1, DAY));
-		if (days < expectedDays || days > expectedDays + 1)
+		if (!matchesGameDays(days, remaining) || (remaining <= 0 && confidence() == Confidence.PROVISIONAL))
 		{
+			// A provisional estimate never claims "Likely expired".
 			return NO_ESTIMATE;
 		}
 		return remaining;
+	}
+
+	/** An expiry {@code remaining} seconds away is still ahead and fits the game's whole days. */
+	static boolean fitsGameDays(int days, long remaining)
+	{
+		return remaining > 0 && matchesGameDays(days, remaining);
+	}
+
+	/** The game's whole days fit the estimate; it may lag a predicted drop, so one extra day is accepted. */
+	private static boolean matchesGameDays(int days, long remaining)
+	{
+		long expectedDays = Math.max(0, Math.floorDiv(remaining + DAY - 1, DAY));
+		return days >= expectedDays && days <= expectedDays + 1;
+	}
+
+	/**
+	 * Drops a provisional estimate that the game's day count disagrees with, or that has run out while
+	 * the game still reports days. Learning continues from the accepted rollovers, if any.
+	 *
+	 * @return true when this call dropped it
+	 */
+	boolean checkProvisional(int days, long nowEpochSecond)
+	{
+		if (days <= 0 || confidence() != Confidence.PROVISIONAL)
+		{
+			return false;
+		}
+		long remaining = estimatedExpiry() - nowEpochSecond;
+		if (remaining > 0 && matchesGameDays(days, remaining))
+		{
+			return false;
+		}
+		clearActivation();
+		return true;
 	}
 
 	/**
@@ -222,17 +295,26 @@ final class SmartTracker
 	boolean checkContradiction(long unchangedSince, long nowEpochSecond)
 	{
 		Observation latest = latestAccepted();
-		if (latest == null || contradicted)
+		// Before any accepted rollover, a provisional estimate predicts drops at the activation's time of day.
+		long anchor = latest != null ? latest.epochSecond : activationEpoch;
+		if (anchor <= 0 || contradicted)
 		{
 			return false;
 		}
-		long predicted = nextOccurrence(latest.epochSecond, unchangedSince + CONSISTENCY_TOLERANCE_SECONDS);
-		if (predicted + CONTRADICTION_GRACE_SECONDS <= nowEpochSecond)
+		long predicted = nextOccurrence(anchor, unchangedSince + CONSISTENCY_TOLERANCE_SECONDS);
+		if (predicted + CONTRADICTION_GRACE_SECONDS > nowEpochSecond)
+		{
+			return false;
+		}
+		if (latest == null)
+		{
+			clearActivation(); // only the provisional guess was wrong: back to learning
+		}
+		else
 		{
 			contradicted = true;
-			return true;
 		}
-		return false;
+		return true;
 	}
 
 	/**
@@ -277,10 +359,17 @@ final class SmartTracker
 		return null;
 	}
 
-	/** "1|contradicted|prev,new,epoch,continuous,context,accepted;..." */
+	/**
+	 * "1|contradicted|prev,new,epoch,continuous,context,accepted;..." or, with a live activation,
+	 * "2|contradicted|activationEpoch,activationDays|...". Without one the V1.2.1 format is kept.
+	 */
 	String serialize()
 	{
-		StringBuilder sb = new StringBuilder("1|").append(contradicted ? 1 : 0).append('|');
+		StringBuilder sb = new StringBuilder(activationEpoch > 0 ? "2|" : "1|").append(contradicted ? 1 : 0).append('|');
+		if (activationEpoch > 0)
+		{
+			sb.append(activationEpoch).append(',').append(activationDays).append('|');
+		}
 		for (int i = 0; i < observations.size(); i++)
 		{
 			Observation o = observations.get(i);
@@ -303,16 +392,28 @@ final class SmartTracker
 			return tracker;
 		}
 		String[] parts = stored.split("\\|", -1);
-		if (parts.length != 3 || !"1".equals(parts[0]))
+		boolean v2 = parts.length == 4 && "2".equals(parts[0]);
+		if (!v2 && (parts.length != 3 || !"1".equals(parts[0])))
 		{
 			return tracker;
 		}
 		try
 		{
 			tracker.contradicted = "1".equals(parts[1]);
-			if (!parts[2].isEmpty())
+			if (v2)
 			{
-				for (String item : parts[2].split(";"))
+				String[] a = parts[2].split(",");
+				tracker.activationEpoch = Long.parseLong(a[0]);
+				tracker.activationDays = Integer.parseInt(a[1]);
+				if (tracker.activationEpoch <= 0 || tracker.activationDays <= 0)
+				{
+					return new SmartTracker();
+				}
+			}
+			String items = parts[parts.length - 1];
+			if (!items.isEmpty())
+			{
+				for (String item : items.split(";"))
 				{
 					String[] f = item.split(",");
 					tracker.observations.add(new Observation(Integer.parseInt(f[0]), Integer.parseInt(f[1]),

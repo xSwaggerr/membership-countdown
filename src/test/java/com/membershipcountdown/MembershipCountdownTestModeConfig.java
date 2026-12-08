@@ -21,6 +21,13 @@ public interface MembershipCountdownTestModeConfig extends Config
 	String START_SCENARIO = "startScenario";
 	String STOP_SCENARIO = "stopScenario";
 	String ADVANCE_TEN_MINUTES = "advanceTenMinutes";
+	String RELOG = "simulateRelog";
+	String ACCELERATED = "acceleratedEnabled";
+	String RUN_LIFECYCLE = "runLifecycle";
+	String RUN_ALL = "runAllScenarios";
+	String STOP_AUTOMATED = "stopAutomated";
+	String SHOW_REPORT = "showReport";
+	String LAST_REPORT = "lastReport";
 	// Simulator state, kept so a RuneLite restart continues the same simulation.
 	String STATE_OFFSET = "stateClockOffset";
 	String STATE_DAYS = "stateDays";
@@ -118,12 +125,83 @@ public interface MembershipCountdownTestModeConfig extends Config
 		return false;
 	}
 
+	@ConfigItem(keyName = RELOG, name = "Simulate relog",
+		description = "Simulated logout and login on this character. In scenario G this delivers the game's login "
+			+ "message and the 14 days, like the real game after a Bond. Unticks itself.",
+		section = expirationSection, position = 3)
+	default boolean simulateRelog()
+	{
+		return false;
+	}
+
 	@ConfigItem(keyName = STOP_SCENARIO, name = "Stop scenario",
 		description = "Cancels the scenario's pending day change; the simulated state stays. Unticks itself.",
-		section = expirationSection, position = 3)
+		section = expirationSection, position = 4)
 	default boolean stopScenario()
 	{
 		return false;
+	}
+
+	@ConfigSection(name = "Accelerated Testing", description = "Automated, self-checking runs of all scenarios on a "
+		+ "virtual clock. Uses only simulated data; real character data is never touched.", position = 30)
+	String acceleratedSection = "acceleratedSection";
+
+	@ConfigItem(keyName = ACCELERATED, name = "Enable accelerated testing",
+		description = "Allows the automated runs below. Needs TEST MODE on and a logged-in character.",
+		section = acceleratedSection, position = 0)
+	default boolean acceleratedEnabled()
+	{
+		return false;
+	}
+
+	@ConfigItem(keyName = "simulationSpeed", name = "Simulation speed",
+		description = "Virtual seconds per real second. Instant jumps from one scripted event to the next.",
+		section = acceleratedSection, position = 1)
+	default AcceleratedSpeed simulationSpeed()
+	{
+		return AcceleratedSpeed.INSTANT;
+	}
+
+	@ConfigItem(keyName = RUN_LIFECYCLE, name = "Run full membership lifecycle",
+		description = "Bond redemption, relog, rollovers, warnings, expiry and renewal (about 14 simulated days), "
+			+ "checked automatically. Replaces the SIMULATED data. Unticks itself.",
+		section = acceleratedSection, position = 2)
+	default boolean runLifecycle()
+	{
+		return false;
+	}
+
+	@ConfigItem(keyName = RUN_ALL, name = "Run all scenarios",
+		description = "Scenarios A-G, the full lifecycle and extra edge cases, one after another, checked "
+			+ "automatically. Replaces the SIMULATED data. Unticks itself.",
+		section = acceleratedSection, position = 3)
+	default boolean runAllScenarios()
+	{
+		return false;
+	}
+
+	@ConfigItem(keyName = STOP_AUTOMATED, name = "Stop automated testing",
+		description = "Stops the running automated test safely and cleans up the simulation. Unticks itself.",
+		section = acceleratedSection, position = 4)
+	default boolean stopAutomated()
+	{
+		return false;
+	}
+
+	@ConfigItem(keyName = SHOW_REPORT, name = "Show last test report",
+		description = "Writes the last report's summary and failures to the chat. Unticks itself.",
+		section = acceleratedSection, position = 5)
+	default boolean showReport()
+	{
+		return false;
+	}
+
+	@ConfigItem(keyName = LAST_REPORT, name = "Last test report",
+		description = "Filled in after each automated run (close and reopen the settings to refresh)",
+		section = acceleratedSection, position = 6)
+	default String lastReport()
+	{
+		return "";
 	}
 
 	@ConfigItem(keyName = CLEAR, name = "Clear simulation data",

@@ -25,9 +25,20 @@ class AccountMembershipStore
 	static final String SMART_TRACKING_KEY = "smartTracking";
 	/** When the game confirmed this character's membership ended (epoch seconds); removed on renewal. */
 	static final String EXPIRED_AT_KEY = "expiredAt";
+	/**
+	 * When a settled session showed no membership after an earlier membership period (epoch seconds),
+	 * so the next membership days start a new period; removed when they do.
+	 */
+	static final String INACTIVE_AT_KEY = "inactiveAt";
+	/**
+	 * "epochSecond,days": the game's Bond redemption message was seen while the character had no
+	 * membership. The game only reports the new days after a relog; removed when they are checked.
+	 */
+	static final String PENDING_ACTIVATION_KEY = "pendingActivation";
 	/** Keys only the plugin writes; their change events need no reaction. */
 	static final Set<String> INTERNAL_KEYS = Set.of(EXPIRY_TIMESTAMP_KEY, LAST_KNOWN_DAYS_KEY, WARNING_STATE_KEY,
-		AUTO_WARNING_STATE_KEY, AUTO_PERIOD_KEY, SMART_TRACKING_KEY, EXPIRED_AT_KEY);
+		AUTO_WARNING_STATE_KEY, AUTO_PERIOD_KEY, SMART_TRACKING_KEY, EXPIRED_AT_KEY, INACTIVE_AT_KEY,
+		PENDING_ACTIVATION_KEY);
 
 	private final ConfigManager configManager;
 	/** Config group holding the data: the real one, or the separate TEST MODE group. */

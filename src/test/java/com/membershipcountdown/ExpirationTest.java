@@ -115,9 +115,12 @@ public class ExpirationTest extends PluginTestHarness
 		widgetText = "Membership: 14 days left";
 		serverSetsDays(14);
 		verify(notifier).notify("Membership renewed: the game reports 14 days.");
-		assertEquals("Membership: 14 days left", widgetText);
+		// Renewed live in a settled session (V1.2.2): a provisional estimate from the activation.
+		assertEquals("Membership: ~14d 0h 0m", widgetText);
 		assertNull(savedFor(A, AccountMembershipStore.EXPIRED_AT_KEY));
-		assertEquals("new purchase: relearn", 0, SmartTracker.parse(savedFor(A, AccountMembershipStore.SMART_TRACKING_KEY)).acceptedCount());
+		SmartTracker saved = SmartTracker.parse(savedFor(A, AccountMembershipStore.SMART_TRACKING_KEY));
+		assertEquals("new purchase: relearn", 0, saved.acceptedCount());
+		assertEquals(SmartTracker.Confidence.PROVISIONAL, saved.confidence());
 
 		restartPlugin();
 		verify(notifier, times(1)).notify(contains("renewed"));

@@ -260,4 +260,69 @@ public class ExpirationSimulationTest extends PluginTestHarness
 		assertEquals("4", simSaved(AccountMembershipStore.LAST_KNOWN_DAYS_KEY));
 		assertEquals(3, SmartTracker.parse(simSaved(AccountMembershipStore.SMART_TRACKING_KEY)).acceptedCount());
 	}
+
+	@Test
+	public void scenarioE_liveActivationIsProvisionalAtOnce()
+	{
+		start(ExpirationScenario.E_LIVE_ACTIVATION);
+		for (int i = 0; i < ExpirationScenario.ACTIVATION_DELAY; i++)
+		{
+			second();
+		}
+		assertEquals("TEST MODE: ~14d 0h 0m 0s", widgetText);
+		assertEquals(SmartTracker.Confidence.PROVISIONAL, simConfidence());
+		second();
+		assertEquals("TEST MODE: ~13d 23h 59m 59s", widgetText);
+		verify(notifier, never()).notify(anyString());
+	}
+
+	@Test
+	public void scenarioF_staleObservationsAreCleared()
+	{
+		start(ExpirationScenario.F_STALE_RECOVERY);
+		assertEquals(1, SmartTracker.parse(simSaved(AccountMembershipStore.SMART_TRACKING_KEY)).acceptedCount());
+		for (int i = 0; i < ExpirationScenario.ACTIVATION_DELAY; i++)
+		{
+			second();
+		}
+		SmartTracker smart = SmartTracker.parse(simSaved(AccountMembershipStore.SMART_TRACKING_KEY));
+		assertEquals("old period gone", 0, smart.getObservations().size());
+		assertEquals(SmartTracker.Confidence.PROVISIONAL, smart.confidence());
+		assertEquals("TEST MODE: ~14d 0h 0m 0s", widgetText);
+		verify(notifier, times(1)).notify("[TEST MODE] Membership renewed: the game reports 14 days.");
+	}
+
+	@Test
+	public void scenarioG_realBondWaitsForTheRelog()
+	{
+		start(ExpirationScenario.G_REAL_BOND);
+		long redeemed = plan.messageAt;
+		for (int i = 0; i < ExpirationScenario.ACTIVATION_DELAY; i++)
+		{
+			second();
+		}
+		// What the TEST MODE plugin's tick does at messageAt: both copies of the game's line.
+		plugin.simulateGameMessage(ChatMessageType.GAMEMESSAGE, "", ExpirationScenario.REDEMPTION_MESSAGE);
+		plugin.simulateGameMessage(ChatMessageType.MESBOX, "", ExpirationScenario.REDEMPTION_MESBOX);
+		// A real chat line during TEST MODE is ignored.
+		plugin.onChatMessage(new net.runelite.api.events.ChatMessage(null, ChatMessageType.GAMEMESSAGE, "",
+			ExpirationScenario.REDEMPTION_MESSAGE, null, 0));
+		assertEquals(redeemed + ",14", simSaved(AccountMembershipStore.PENDING_ACTIVATION_KEY));
+		for (int i = 0; i < 169; i++)
+		{
+			second(); // the simulated game keeps reporting 0 days
+		}
+		assertEquals(SmartTracker.Confidence.LEARNING, simConfidence());
+
+		// "Simulate relog": login message, then 14 days.
+		plugin.simulateRelog();
+		plugin.simulateGameMessage(ChatMessageType.GAMEMESSAGE, "", ExpirationScenario.LOGIN_MESSAGE);
+		simDays[0] = 14;
+		plugin.scheduleRefresh();
+		SmartTracker smart = SmartTracker.parse(simSaved(AccountMembershipStore.SMART_TRACKING_KEY));
+		assertEquals(SmartTracker.Confidence.PROVISIONAL, smart.confidence());
+		assertEquals("redemption time, not relog time", redeemed, smart.getActivationEpoch());
+		assertEquals("TEST MODE: ~13d 23h 57m 11s", widgetText);
+		assertNull(simSaved(AccountMembershipStore.PENDING_ACTIVATION_KEY));
+	}
 }

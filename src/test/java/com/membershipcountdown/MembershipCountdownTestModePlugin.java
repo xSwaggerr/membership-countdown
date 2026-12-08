@@ -5,6 +5,8 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Collections;
+import java.util.List;
 import javax.inject.Inject;
 import net.runelite.api.ChatMessageType;
 import net.runelite.api.Client;
@@ -18,6 +20,8 @@ import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
 import net.runelite.client.plugins.PluginManager;
 import net.runelite.client.task.Schedule;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Developer-only TEST MODE: lets you run Smart Tracking through several "days" in a few minutes
@@ -40,7 +44,11 @@ public class MembershipCountdownTestModePlugin extends Plugin
 		MembershipCountdownTestModeConfig.ADVANCE_HOUR, MembershipCountdownTestModeConfig.HOP,
 		MembershipCountdownTestModeConfig.EXTEND, MembershipCountdownTestModeConfig.CLEAR,
 		MembershipCountdownTestModeConfig.START_SCENARIO, MembershipCountdownTestModeConfig.STOP_SCENARIO,
-		MembershipCountdownTestModeConfig.ADVANCE_TEN_MINUTES};
+		MembershipCountdownTestModeConfig.ADVANCE_TEN_MINUTES, MembershipCountdownTestModeConfig.RELOG,
+		MembershipCountdownTestModeConfig.RUN_LIFECYCLE, MembershipCountdownTestModeConfig.RUN_ALL,
+		MembershipCountdownTestModeConfig.STOP_AUTOMATED, MembershipCountdownTestModeConfig.SHOW_REPORT};
+	private static final int MAX_REPORT_CHAT_LINES = 8;
+	private static final Logger log = LoggerFactory.getLogger(MembershipCountdownTestModePlugin.class);
 
 	@Inject
 	private Client client;
@@ -63,6 +71,11 @@ public class MembershipCountdownTestModePlugin extends Plugin
 	private long lastRollover;
 	/** Running expiration scenario whose day-count change is still to come, or null. */
 	private volatile ExpirationScenario.Plan pendingScenario;
+	/** Days scenario G reports after the next simulated relog, or -1. */
+	private int relogDays = -1;
+	/** Automated run in progress, or null. Client thread only. */
+	private AcceleratedRunner runner;
+	private long lastRunnerTick;
 
 	@Provides
 	MembershipCountdownTestModeConfig provideConfig(ConfigManager configManager)
@@ -85,6 +98,7 @@ public class MembershipCountdownTestModePlugin extends Plugin
 	{
 		clientThread.invoke(() ->
 		{
+			stopRunner("TEST MODE plugin stopped");
 			MembershipCountdownPlugin target = target();
 			if (target != null)
 			{
@@ -111,6 +125,11 @@ public class MembershipCountdownTestModePlugin extends Plugin
 			return;
 		}
 		String key = event.getKey();
+		if (MembershipCountdownTestModeConfig.ACCELERATED.equals(key) && !"true".equals(event.getNewValue()))
+		{
+			clientThread.invoke(() -> stopRunner("accelerated testing turned off"));
+			return;
+		}
 		if (MembershipCountdownTestModeConfig.ENABLED.equals(key))
 		{
 			clientThread.invoke("true".equals(event.getNewValue()) ? this::enterIfEnabled : this::exit);
@@ -149,6 +168,7 @@ public class MembershipCountdownTestModePlugin extends Plugin
 
 	private void exit()
 	{
+		stopRunner("TEST MODE turned off");
 		MembershipCountdownPlugin target = target();
 		if (target != null)
 		{
@@ -157,6 +177,29 @@ public class MembershipCountdownTestModePlugin extends Plugin
 	}
 
 	private void press(String button)
+	{
+		if (MembershipCountdownTestModeConfig.SHOW_REPORT.equals(button))
+		{
+			showReport();
+			return;
+		}
+		if (MembershipCountdownTestModeConfig.STOP_AUTOMATED.equals(button))
+		{
+			if (!stopRunner("stopped by the user"))
+			{
+				chat("no automated test is running.");
+			}
+			return;
+		}
+		if (runner != null && runner.isRunning())
+		{
+			chat("an automated test is running; press 'Stop automated testing' first.");
+			return;
+		}
+		pressSimulation(button);
+	}
+
+	private void pressSimulation(String button)
 	{
 		MembershipCountdownPlugin target = target();
 		if (target == null || !target.isTestModeActive())
@@ -197,7 +240,25 @@ public class MembershipCountdownTestModePlugin extends Plugin
 				break;
 			case MembershipCountdownTestModeConfig.STOP_SCENARIO:
 				pendingScenario = null;
+				relogDays = -1;
 				chat("scenario stopped; the simulated state stays as it is.");
+				break;
+			case MembershipCountdownTestModeConfig.RUN_LIFECYCLE:
+				startRunner(target, Collections.singletonList(AcceleratedScenarios.lifecycle()));
+				return;
+			case MembershipCountdownTestModeConfig.RUN_ALL:
+				startRunner(target, AcceleratedScenarios.all());
+				return;
+			case MembershipCountdownTestModeConfig.RELOG:
+				target.simulateRelog();
+				if (relogDays >= 0)
+				{
+					// As in the real game: the login message first, then the new day count.
+					target.simulateGameMessage(ChatMessageType.GAMEMESSAGE, "", ExpirationScenario.LOGIN_MESSAGE);
+					days = relogDays;
+					relogDays = -1;
+				}
+				chat("relog simulated: " + days + (days == 1 ? " day." : " days."));
 				break;
 			case MembershipCountdownTestModeConfig.ADVANCE_TEN_MINUTES:
 				clock.advance(Duration.ofMinutes(10));
@@ -205,6 +266,7 @@ public class MembershipCountdownTestModePlugin extends Plugin
 				break;
 			case MembershipCountdownTestModeConfig.CLEAR:
 				pendingScenario = null;
+				relogDays = -1;
 				target.clearTestModeData();
 				clock = new AdjustableClock(Clock.systemUTC(), 0);
 				days = config.startDays();
@@ -241,8 +303,111 @@ public class MembershipCountdownTestModePlugin extends Plugin
 		days = plan.days;
 		target.enterTestMode(clock, () -> days);
 		clock.advance(Duration.ofSeconds(plan.jumpAfterStart));
-		pendingScenario = plan.changeAt > 0 ? plan : null;
+		pendingScenario = plan.changeAt > 0 || plan.messageAt > 0 ? plan : null;
+		relogDays = plan.relogDays;
 		chat("scenario " + scenario + ": " + plan.description);
+	}
+
+	private void startRunner(MembershipCountdownPlugin target, List<AcceleratedScenario> scenarios)
+	{
+		String profile = configManager.getRSProfileKey();
+		if (!config.acceleratedEnabled())
+		{
+			chat("turn on 'Enable accelerated testing' first.");
+			return;
+		}
+		if (profile == null)
+		{
+			chat("log in first.");
+			return;
+		}
+		pendingScenario = null;
+		relogDays = -1;
+		runner = new AcceleratedRunner(target, configManager, profile);
+		if (!runner.start(scenarios, config.simulationSpeed()))
+		{
+			runner = null;
+			chat("could not start the automated test.");
+			return;
+		}
+		lastRunnerTick = System.nanoTime();
+		chat("automated test started: " + scenarios.size() + (scenarios.size() == 1 ? " scenario" : " scenarios")
+			+ ", speed " + config.simulationSpeed() + ". Simulated data only.");
+	}
+
+	/** Moves a running automated test forward; real time between calls sets how far at non-instant speeds. */
+	@Schedule(period = 200, unit = ChronoUnit.MILLIS)
+	public void runnerTick()
+	{
+		clientThread.invokeLater(() ->
+		{
+			if (runner == null || !runner.isRunning())
+			{
+				return;
+			}
+			long now = System.nanoTime();
+			long elapsedMillis = (now - lastRunnerTick) / 1_000_000;
+			lastRunnerTick = now;
+			runner.tick(elapsedMillis);
+			if (!runner.isRunning())
+			{
+				finishRun();
+			}
+		});
+	}
+
+	/** @return true when a run was stopped */
+	private boolean stopRunner(String reason)
+	{
+		if (runner == null || !runner.isRunning())
+		{
+			return false;
+		}
+		runner.stop(reason);
+		finishRun();
+		return true;
+	}
+
+	/** Saves and announces the report, then gives TEST MODE a clean manual simulation again. */
+	private void finishRun()
+	{
+		TestReport report = runner.getReport();
+		runner = null;
+		String text = report.format();
+		configManager.setConfiguration(MembershipCountdownTestModeConfig.GROUP, MembershipCountdownTestModeConfig.LAST_REPORT, text);
+		log.info("[Membership Countdown TEST MODE] {}", text);
+		chat("automated test finished - " + report.summaryLine() + ". Press 'Show last test report' for details.");
+
+		clock = new AdjustableClock(Clock.systemUTC(), 0);
+		days = config.startDays();
+		lastRollover = 0;
+		saveState();
+		MembershipCountdownPlugin target = target();
+		if (target != null && target.isTestModeActive())
+		{
+			target.restartTestMode(clock, () -> days);
+		}
+	}
+
+	private void showReport()
+	{
+		String text = config.lastReport();
+		if (text == null || text.isEmpty())
+		{
+			chat("no automated test has run yet.");
+			return;
+		}
+		int shown = 0;
+		for (String line : text.split("\n"))
+		{
+			boolean wanted = line.startsWith("Membership Countdown") || line.contains(": FAIL") || line.startsWith("Run stopped")
+				|| line.startsWith("Passed checks") || line.startsWith("Failed checks") || line.startsWith("Execution time");
+			if (wanted && shown++ < MAX_REPORT_CHAT_LINES)
+			{
+				chat(line.trim());
+			}
+		}
+		chat("full report: TEST MODE settings > Last test report (reopen the settings), or the client log.");
 	}
 
 	/** Applies a running scenario's day-count change once its simulated time has come. */
@@ -253,8 +418,25 @@ public class MembershipCountdownTestModePlugin extends Plugin
 		{
 			ExpirationScenario.Plan plan = pendingScenario;
 			MembershipCountdownPlugin target = target();
-			if (plan == null || clock == null || target == null || !target.isTestModeActive()
-				|| clock.instant().getEpochSecond() < plan.changeAt)
+			if (plan == null || clock == null || target == null || !target.isTestModeActive())
+			{
+				return;
+			}
+			long now = clock.instant().getEpochSecond();
+			if (plan.messageAt > 0)
+			{
+				if (now >= plan.messageAt)
+				{
+					// The real game sends the redemption line twice: chat and message box.
+					pendingScenario = null;
+					target.simulateGameMessage(ChatMessageType.GAMEMESSAGE, "", ExpirationScenario.REDEMPTION_MESSAGE);
+					target.simulateGameMessage(ChatMessageType.MESBOX, "", ExpirationScenario.REDEMPTION_MESBOX);
+					chat("the simulated game says: You've gained 14 days of membership. Days stay 0 until you relog.");
+					target.scheduleRefresh();
+				}
+				return;
+			}
+			if (now < plan.changeAt)
 			{
 				return;
 			}

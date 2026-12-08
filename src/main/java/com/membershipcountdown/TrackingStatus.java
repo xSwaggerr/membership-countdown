@@ -6,6 +6,7 @@ enum TrackingStatus
 	AUTOMATIC_AVAILABLE("Automatic - Game days available"),
 	WAITING_FOR_GAME_DATA("Waiting for game data"),
 	SMART_LEARNING("Smart Tracking - Learning"),
+	SMART_PROVISIONAL("Smart Tracking - Provisional"),
 	SMART_ROLLOVER_OBSERVED("Smart Tracking - Rollover observed"),
 	SMART_ESTIMATED("Smart Tracking - Estimated"),
 	SMART_INSUFFICIENT_DATA("Smart Tracking - Insufficient data"),
@@ -14,7 +15,8 @@ enum TrackingStatus
 	MANUAL_CONFIGURED("Manual - Configured"),
 	MANUAL_MISSING("Manual - Missing expiration"),
 	MANUAL_OUTDATED("Manual - Expiration may be outdated"),
-	NO_ACTIVE_MEMBERSHIP("No active membership");
+	NO_ACTIVE_MEMBERSHIP("No active membership"),
+	MEMBERSHIP_PENDING("Membership activation pending - log out and back in to apply");
 
 	final String label;
 
@@ -27,6 +29,8 @@ enum TrackingStatus
 	{
 		switch (confidence)
 		{
+			case PROVISIONAL:
+				return SMART_PROVISIONAL;
 			case ROLLOVER_OBSERVED:
 				return SMART_ROLLOVER_OBSERVED;
 			case ESTIMATED:

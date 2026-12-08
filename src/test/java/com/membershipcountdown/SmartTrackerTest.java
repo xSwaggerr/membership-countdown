@@ -182,4 +182,81 @@ public class SmartTrackerTest
 		assertEquals(SmartTracker.MAX_OBSERVATIONS, t.getObservations().size());
 		assertEquals(1, t.acceptedCount());
 	}
+
+	@Test
+	public void liveActivationGivesAProvisionalEstimateThatIsNotARollover()
+	{
+		SmartTracker t = new SmartTracker();
+		t.recordDecrease(21, 20, T0 - 40 * DAY, true, SETTLED, "LOGIN"); // an old period
+		t.recordActivation(T0, 14);
+		assertEquals(Confidence.PROVISIONAL, t.confidence());
+		assertEquals("old period forgotten, activation not an observation", 0, t.getObservations().size());
+		assertEquals(T0 + 14 * DAY, t.estimatedExpiry());
+		assertEquals(14 * DAY - HOUR, t.estimateRemainingSeconds(14, T0 + HOUR));
+	}
+
+	@Test
+	public void provisionalNeverReportsLikelyExpired()
+	{
+		SmartTracker t = new SmartTracker();
+		t.recordActivation(T0, 1);
+		assertEquals(SmartTracker.NO_ESTIMATE, t.estimateRemainingSeconds(1, T0 + DAY));
+		assertTrue("ran out with days left: dropped", t.checkProvisional(1, T0 + DAY));
+		assertEquals(Confidence.LEARNING, t.confidence());
+	}
+
+	@Test
+	public void provisionalIsDroppedWhenTheGameDisagrees()
+	{
+		SmartTracker t = new SmartTracker();
+		t.recordActivation(T0, 14);
+		assertFalse(t.checkProvisional(14, T0 + HOUR));
+		assertFalse("counter late by up to a day is tolerated", t.checkProvisional(14, T0 + DAY + HOUR));
+		assertTrue("dropped earlier than predicted", t.checkProvisional(13, T0 + 2 * HOUR));
+		assertEquals(Confidence.LEARNING, t.confidence());
+		assertEquals(-1, t.estimatedExpiry());
+	}
+
+	@Test
+	public void firstRolloverReanchorsAndSecondConfirms()
+	{
+		SmartTracker t = new SmartTracker();
+		t.recordActivation(T0, 14);
+		t.recordDecrease(14, 13, T0 + 3 * HOUR, true, SETTLED, "SESSION");
+		assertEquals(Confidence.PROVISIONAL, t.confidence());
+		assertEquals(T0 + 3 * HOUR + 13 * DAY, t.estimatedExpiry());
+		t.recordDecrease(13, 12, T0 + 3 * HOUR + DAY, true, SETTLED, "SESSION");
+		assertEquals(Confidence.ESTIMATED, t.confidence());
+	}
+
+	@Test
+	public void missedProvisionalRolloverFallsBackToLearning()
+	{
+		SmartTracker t = new SmartTracker();
+		t.recordActivation(T0, 14);
+		assertFalse(t.checkContradiction(T0, T0 + DAY + 9 * 60));
+		assertTrue(t.checkContradiction(T0, T0 + DAY + 10 * 60));
+		assertEquals("not stuck on Insufficient data", Confidence.LEARNING, t.confidence());
+	}
+
+	@Test
+	public void activationSerializationIsBackwardCompatible()
+	{
+		SmartTracker plain = new SmartTracker();
+		plain.recordDecrease(14, 13, T0, true, SETTLED, "SESSION");
+		assertTrue("no activation: V1.2.1 format", plain.serialize().startsWith("1|"));
+
+		SmartTracker t = new SmartTracker();
+		t.recordActivation(T0, 14);
+		t.recordDecrease(14, 13, T0 + DAY, true, SETTLED, "SESSION");
+		assertEquals("2|0|" + T0 + ",14|14,13," + (T0 + DAY) + ",1,SESSION,1", t.serialize());
+		SmartTracker restored = SmartTracker.parse(t.serialize());
+		assertEquals(t.serialize(), restored.serialize());
+		assertEquals(T0, restored.getActivationEpoch());
+		assertEquals(Confidence.PROVISIONAL, restored.confidence());
+
+		assertEquals(Confidence.LEARNING, SmartTracker.parse("2|0|x,14|").confidence());
+		assertEquals(Confidence.LEARNING, SmartTracker.parse("2|0|0,14|").confidence());
+		assertEquals(Confidence.LEARNING, SmartTracker.parse("2|0||").confidence());
+	}
 }
