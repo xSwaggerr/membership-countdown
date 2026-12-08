@@ -1,0 +1,50 @@
+# Build output and Gradle caches
+.gradle
+build
+out/
+*.class
+*.tmp
+
+# Locally built release jars (publish source only; the Plugin Hub builds the jar)
+Release/
+
+# IDE files
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.project
+.settings/
+.classpath
+nbactions.xml
+nb-configuration.xml
+nbproject/
+
+# Local development and machine-specific configuration
+local.properties
+gradle-local.properties
+.env
+.claude/
+*.local.*
+
+# Logs and screenshots
+*.log
+logs/
+screenshots/
+*.png
+!icon.png
+
+# RuneLite profiles, Jagex authentication and credentials (never commit these)
+.runelite/
+profiles/
+profiles2/
+credentials.properties
+jagex-accounts.dat
+*.keyring
+session
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
