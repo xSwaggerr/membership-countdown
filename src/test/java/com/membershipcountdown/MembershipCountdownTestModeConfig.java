@@ -196,9 +196,10 @@ public interface MembershipCountdownTestModeConfig extends Config
 		return false;
 	}
 
+	// Hidden: an open settings panel would otherwise save its stale copy over a newer report.
 	@ConfigItem(keyName = LAST_REPORT, name = "Last test report",
-		description = "Filled in after each automated run (close and reopen the settings to refresh)",
-		section = acceleratedSection, position = 6)
+		description = "The latest automated run's report, kept for 'Show last test report' after a restart",
+		section = acceleratedSection, position = 6, hidden = true)
 	default String lastReport()
 	{
 		return "";

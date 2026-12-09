@@ -6,6 +6,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -29,9 +30,14 @@ final class AcceleratedRunner
 	/** Synthetic virtual start of every scenario: 2030-03-01T10:00:00Z. */
 	static final long START = 1898589600L;
 	private static final String LABEL = "TEST MODE: ";
-	private static final List<String> SETTINGS_THAT_AFFECT_CHECKS = Arrays.asList(
-		"showEstimate", "warningsEnabled", "notifyThreeDays", "notifyTwentyFourHours", "notifyExtension",
-		"notifyLikelyExpired");
+	/**
+	 * The player's settings that change what the plugin shows or sends in the scenarios. Checks read them
+	 * (never write them) and expect the behaviour for the actual value. All default to on. Display-only
+	 * settings (seconds, colours, layout) need no adapting: checks accept both formats and ignore colour.
+	 */
+	static final List<String> SETTINGS_THAT_AFFECT_CHECKS = Arrays.asList(
+		"showEstimate", "validateMembership", "warningsEnabled", "notifyThreeDays", "notifyTwentyFourHours",
+		"notifyExtension", "notifyLikelyExpired", "notifyOutdated");
 
 	private final MembershipCountdownPlugin plugin;
 	private final ConfigManager configManager;
@@ -45,6 +51,8 @@ final class AcceleratedRunner
 	private int stepIndex;
 	private AdjustableClock clock;
 	private int days;
+	/** Simulated "plugin turned off": no refreshes reach the plugin. */
+	private boolean pluginOff;
 	/** Notifications and chat lines the plugin produced in the current scenario. */
 	private final List<String> events = new ArrayList<>();
 	private TestReport report;
@@ -100,10 +108,7 @@ final class AcceleratedRunner
 		report = new TestReport();
 		for (String key : SETTINGS_THAT_AFFECT_CHECKS)
 		{
-			if ("false".equals(configManager.getConfiguration(MembershipCountdownConfig.GROUP, key)))
-			{
-				report.notes.add("setting '" + key + "' is off, so some checks are expected to fail");
-			}
+			report.settings.put(key, setting(key));
 		}
 		realBefore = realData();
 		running = true;
@@ -155,7 +160,7 @@ final class AcceleratedRunner
 		else if (target > virtualNow())
 		{
 			moveClockTo(target);
-			plugin.refreshNow();
+			refreshUnlessOff();
 		}
 	}
 
@@ -195,6 +200,7 @@ final class AcceleratedRunner
 		scenario.seed.prepare(simStore, profile, START);
 		clock = newClock();
 		days = scenario.initialDays;
+		pluginOff = false;
 		events.clear();
 		plugin.setTestModeSink(events::add);
 		plugin.restartTestMode(clock, () -> days);
@@ -213,6 +219,14 @@ final class AcceleratedRunner
 		beginScenario();
 	}
 
+	private void refreshUnlessOff()
+	{
+		if (!pluginOff)
+		{
+			plugin.refreshNow();
+		}
+	}
+
 	private void runStep()
 	{
 		if (!plugin.isTestModeActive())
@@ -224,7 +238,7 @@ final class AcceleratedRunner
 		}
 		AcceleratedScenario.Step step = currentScenario().steps.get(stepIndex++);
 		moveClockTo(START + step.at);
-		plugin.refreshNow();
+		refreshUnlessOff();
 		try
 		{
 			step.action.run(context);
@@ -264,7 +278,62 @@ final class AcceleratedRunner
 		for (String key : AccountMembershipStore.INTERNAL_KEYS)
 		{
 			simStore.set(profile, key, null);
+			simStore.set(otherProfile(profile), key, null);
 		}
+		for (String key : SIMULATED_INPUT_KEYS)
+		{
+			simStore.set(profile, key, null);
+		}
+	}
+
+	/** Mode and manual inputs a scenario may put in the simulated data (TEST MODE group only). */
+	static final String[] SIMULATED_INPUT_KEYS = {MembershipCountdownConfig.TRACKING_MODE_KEY,
+		MembershipCountdownConfig.EXPIRY_DATE_KEY, MembershipCountdownConfig.EXPIRY_TIME_KEY,
+		MembershipCountdownConfig.TIME_ZONE_KEY};
+
+	/** Key of the synthetic second character in the simulated store. */
+	static String otherProfile(String profile)
+	{
+		return profile + "-other";
+	}
+
+	/** A plugin setting as the plugin itself reads it (the player's own value; only read, never written). */
+	private boolean setting(String key)
+	{
+		return !"false".equals(configManager.getConfiguration(MembershipCountdownConfig.GROUP, key));
+	}
+
+	/** The settings that must all be on for a notification containing this text to be sent. */
+	static List<String> notificationSettings(String containing)
+	{
+		if (containing.contains("likely expired"))
+		{
+			return Arrays.asList("warningsEnabled", "notifyLikelyExpired", "showEstimate");
+		}
+		if (containing.contains("fewer membership days") || containing.contains("more membership days"))
+		{
+			return Arrays.asList("warningsEnabled", "notifyOutdated", "validateMembership");
+		}
+		if (containing.contains("reports 3 days of"))
+		{
+			return Arrays.asList("warningsEnabled", "notifyThreeDays");
+		}
+		if (containing.contains("reports 1 day of"))
+		{
+			return Arrays.asList("warningsEnabled", "notifyTwentyFourHours");
+		}
+		if (containing.startsWith("Membership renewed") || containing.startsWith("Membership increased")
+			|| containing.startsWith("The game now reports") || containing.startsWith("Membership days are back"))
+		{
+			return Arrays.asList("warningsEnabled", "notifyExtension");
+		}
+		return Collections.emptyList();
+	}
+
+	/** The first of these settings that is off, or null. */
+	private String firstOff(List<String> keys)
+	{
+		return keys.stream().filter(k -> !setting(k)).findFirst().orElse(null);
 	}
 
 	/** The real character's stored Membership Countdown data (never written by the runner). */
@@ -298,7 +367,7 @@ final class AcceleratedRunner
 		void setDays(int value)
 		{
 			days = value;
-			plugin.refreshNow();
+			refreshUnlessOff();
 		}
 
 		/** Changes the simulated day count without a refresh (e.g. the value the next session will see). */
@@ -337,10 +406,70 @@ final class AcceleratedRunner
 			plugin.simulateWorldHop();
 		}
 
-		/** Like a client restart: the plugin reloads everything from the simulated store. */
+		/**
+		 * Simulated client restart: the plugin's own start-up code (session start and character load, as
+		 * in startUp()) on the same plugin object. Not a new plugin object and not a real RuneLite restart.
+		 */
 		void reload()
 		{
+			pluginOff = false;
 			plugin.restartTestMode(clock, () -> days);
+		}
+
+		/**
+		 * A game state change delivered to the plugin's own handler (HOPPING, LOADING, CONNECTION_LOST or
+		 * LOGGED_IN; the real client stays logged in). LOGIN_SCREEN would end TEST MODE and is not used.
+		 */
+		void gameState(net.runelite.api.GameState state)
+		{
+			net.runelite.api.events.GameStateChanged event = new net.runelite.api.events.GameStateChanged();
+			event.setGameState(state);
+			plugin.onGameStateChanged(event);
+		}
+
+		/** One scheduled refresh, as RuneLite runs every second in any game state. */
+		void refresh()
+		{
+			refreshUnlessOff();
+		}
+
+		/**
+		 * A settings event as a RuneLite profile switch (profile null) or another character's saved value
+		 * (profile set) posts it: not from the config panel's Swing thread, so never a user edit.
+		 */
+		void configEvent(String eventProfile, String key, String value)
+		{
+			net.runelite.client.events.ConfigChanged event = new net.runelite.client.events.ConfigChanged();
+			event.setGroup(MembershipCountdownConfig.GROUP);
+			event.setProfile(eventProfile);
+			event.setKey(key);
+			event.setNewValue(value);
+			plugin.onConfigChanged(event);
+		}
+
+		int chats(String containing)
+		{
+			return (int) events.stream().filter(e -> e.startsWith("chat: ") && e.contains(containing)).count();
+		}
+
+		/** Simulated plugin turn-off (same object): no refreshes until {@link #pluginOn()}. */
+		void pluginOff()
+		{
+			plugin.simulatePluginOff();
+			pluginOff = true;
+		}
+
+		/** Simulated turn-on of the same plugin object while logged in. */
+		void pluginOn()
+		{
+			pluginOff = false;
+			plugin.simulatePluginOn();
+		}
+
+		/** Simulated data of a second, synthetic character (never loaded by the plugin here). */
+		String otherSim(String key)
+		{
+			return simStore.get(otherProfile(profile), key);
 		}
 
 		String sim(String key)
@@ -401,12 +530,28 @@ final class AcceleratedRunner
 
 		void line(String expectedPlain)
 		{
+			if ("Likely expired".equals(expectedPlain) && !setting("showEstimate"))
+			{
+				wholeDays("display (setting 'showEstimate' off: whole days)");
+				return;
+			}
 			check("display", LABEL + expectedPlain, line());
+		}
+
+		/** With the estimate turned off, Smart Tracking shows the game's whole days instead. */
+		private void wholeDays(String what)
+		{
+			check(what, LABEL + Text.removeTags(CountdownFormatter.dayLine(days, false)).replace("Membership: ", ""), line());
 		}
 
 		/** A "~" countdown of {@code remaining} seconds, with or without seconds (the player's setting). */
 		void countdown(long remaining)
 		{
+			if (!setting("showEstimate"))
+			{
+				wholeDays("countdown (setting 'showEstimate' off: whole days)");
+				return;
+			}
 			String withSeconds = LABEL + "~" + CountdownFormatter.formatDuration(remaining, true);
 			String withoutSeconds = LABEL + "~" + CountdownFormatter.formatDuration(remaining, false);
 			String actual = line();
@@ -420,6 +565,18 @@ final class AcceleratedRunner
 
 		void status(TrackingStatus expected)
 		{
+			if (expected == TrackingStatus.MANUAL_OUTDATED && !setting("validateMembership"))
+			{
+				check("status (setting 'validateMembership' off: the date is not compared)",
+					TrackingStatus.MANUAL_CONFIGURED, plugin.currentStatus());
+				return;
+			}
+			if (expected == TrackingStatus.SMART_LIKELY_EXPIRED && !setting("showEstimate"))
+			{
+				check("status (setting 'showEstimate' off: no estimate to pass)",
+					TrackingStatus.forSmart(smart().confidence()), plugin.currentStatus());
+				return;
+			}
 			check("status", expected, plugin.currentStatus());
 		}
 
@@ -455,7 +612,28 @@ final class AcceleratedRunner
 
 		void notified(String containing, int expected)
 		{
+			String off = expected > 0 ? firstOff(notificationSettings(containing)) : null;
+			if (off != null)
+			{
+				check("notifications containing '" + containing + "' (setting '" + off + "' off: none sent)",
+					0, notifications(containing));
+				return;
+			}
 			check("notifications containing '" + containing + "'", expected, notifications(containing));
+		}
+
+		/**
+		 * No other notifications: in total one of each listed kind whose settings are on (none when the
+		 * player turned that kind off).
+		 */
+		void notifiedInAll(String... kinds)
+		{
+			int expected = 0;
+			for (String kind : kinds)
+			{
+				expected += firstOff(notificationSettings(kind)) == null ? 1 : 0;
+			}
+			check("notifications in all (one per kind turned on)", expected, notifications(""));
 		}
 
 		void tooltipContains(String text)

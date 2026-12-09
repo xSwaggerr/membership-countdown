@@ -19,11 +19,12 @@ import java.util.List;
  * the session has been settled for {@link #SETTLE_SECONDS}. Drops noticed at login, after a world
  * hop or after a reconnect are recorded but rejected, because their real time is unknown.
  *
- * <p>A membership activation seen live (0 days confirmed, then days appear in the same session) gives a
- * PROVISIONAL estimate: activation time + reported days, on the unverified assumption that the day
- * counter ticks down at the activation's time of day. The activation is never a rollover observation;
- * the first accepted rollover re-anchors the estimate, two consistent ones make it ESTIMATED, and any
- * disagreement with the game drops the activation (back to whole days).
+ * <p>A PROVISIONAL estimate comes from a membership activation (activation time + reported days, on the
+ * assumption that the counter ticks down at the activation's time of day) or, since V1.2.3, from a single
+ * accepted rollover (rollover time + the days reported right after it). Two consistent accepted rollovers
+ * make it ESTIMATED. A newer accepted rollover at a different time of day re-anchors the estimate to itself
+ * (PROVISIONAL again) instead of discarding it. When the game disagrees with an estimate it is dropped, and
+ * the reason (and any activation it came from) is kept as history; it is never restored automatically.
  */
 final class SmartTracker
 {
@@ -31,14 +32,27 @@ final class SmartTracker
 	{
 		/** No accepted rollover yet. */
 		LEARNING,
-		/** Live activation seen, fewer than two accepted rollovers: a provisional estimate. */
+		/** From an activation or from the latest accepted rollover, not yet confirmed by a second one. */
 		PROVISIONAL,
-		/** One accepted rollover: time of day known, model not yet confirmed. */
-		ROLLOVER_OBSERVED,
-		/** Two or more accepted rollovers at a consistent time of day, no contradiction. */
+		/** Two or more consistent accepted rollovers (the latest ones), no contradiction. */
 		ESTIMATED,
 		/** Rollovers disagree, or a predicted rollover did not happen. */
 		INSUFFICIENT_DATA
+	}
+
+	/** Why an estimate was dropped; kept with the period's data so the tooltip can explain it. */
+	enum Invalidation
+	{
+		DAY_MISMATCH("the game's day count did not match it"),
+		ROLLOVER_MISSED("a predicted rollover did not happen"),
+		ENDED_WITH_DAYS_LEFT("it ran out while the game still reported days");
+
+		final String reason;
+
+		Invalidation(String reason)
+		{
+			this.reason = reason;
+		}
 	}
 
 	enum Change
@@ -92,6 +106,14 @@ final class SmartTracker
 	private long activationEpoch;
 	/** Days the game reported at that activation. */
 	private int activationDays;
+	/** Why the last estimate of this period was dropped, or null; history only, never restored. */
+	private Invalidation invalidation;
+	private long invalidatedAt;
+	/** The activation the dropped estimate came from (0 if it came from rollovers). */
+	private long invalidatedActivationEpoch;
+	private int invalidatedActivationDays;
+	/** Parsed from a non-empty value this version could not read; the caller keeps a copy of it. */
+	private boolean unreadable;
 
 	static Change classify(int previousDays, int newDays)
 	{
@@ -126,6 +148,10 @@ final class SmartTracker
 		Observation observation = new Observation(previousDays, newDays, epochSecond, continuous,
 			continuous ? CONTEXT_SESSION : context, reason == null, reason);
 		observations.add(observation);
+		if (observation.accepted)
+		{
+			contradicted = false; // a newer live rollover is a valid anchor again; the reason stays as history
+		}
 		while (observations.size() > MAX_OBSERVATIONS)
 		{
 			// Drop the oldest rejected entry first, so routine logins never push out accepted rollovers.
@@ -149,6 +175,10 @@ final class SmartTracker
 		observations.clear();
 		contradicted = false;
 		clearActivation();
+		invalidation = null;
+		invalidatedAt = 0;
+		invalidatedActivationEpoch = 0;
+		invalidatedActivationDays = 0;
 	}
 
 	/** Starts a new membership period from a live activation: forgets everything else. */
@@ -168,6 +198,60 @@ final class SmartTracker
 	{
 		activationEpoch = 0;
 		activationDays = 0;
+	}
+
+	/** Drops the current estimate for {@code why}, keeping the reason and its activation as history. */
+	private void invalidate(Invalidation why, long now)
+	{
+		invalidation = why;
+		invalidatedAt = now;
+		if (latestAccepted() == null)
+		{
+			invalidatedActivationEpoch = activationEpoch;
+			invalidatedActivationDays = activationDays;
+			clearActivation(); // only the activation-based guess was wrong: back to learning
+		}
+		else
+		{
+			contradicted = true;
+		}
+	}
+
+	Invalidation getInvalidation()
+	{
+		return invalidation;
+	}
+
+	long getInvalidatedActivationEpoch()
+	{
+		return invalidatedActivationEpoch;
+	}
+
+	/** An accepted rollover at a different time of day than the latest one exists (the estimate was re-anchored). */
+	boolean reanchoredAfterConflict()
+	{
+		Observation latest = latestAccepted();
+		return latest != null && consistentRun(latest) < acceptedCount();
+	}
+
+	/** Accepted observations, newest first, at the latest one's time of day, up to the first that is not. */
+	private int consistentRun(Observation latest)
+	{
+		int run = 0;
+		for (int i = observations.size() - 1; i >= 0; i--)
+		{
+			Observation o = observations.get(i);
+			if (!o.accepted)
+			{
+				continue;
+			}
+			if (timeOfDayDistance(o.epochSecond, latest.epochSecond) > CONSISTENCY_TOLERANCE_SECONDS)
+			{
+				break;
+			}
+			run++;
+		}
+		return run;
 	}
 
 	List<Observation> getObservations()
@@ -200,18 +284,9 @@ final class SmartTracker
 		{
 			return Confidence.INSUFFICIENT_DATA;
 		}
-		for (Observation o : observations)
-		{
-			if (o.accepted && timeOfDayDistance(o.epochSecond, latest.epochSecond) > CONSISTENCY_TOLERANCE_SECONDS)
-			{
-				return Confidence.INSUFFICIENT_DATA;
-			}
-		}
-		if (acceptedCount() >= 2)
-		{
-			return Confidence.ESTIMATED;
-		}
-		return activationEpoch > 0 ? Confidence.PROVISIONAL : Confidence.ROLLOVER_OBSERVED;
+		// The newest rollovers decide: two at the same time of day confirm it; one (or one after a
+		// rollover at another time) is a provisional anchor, never promoted on its own.
+		return consistentRun(latest) >= 2 ? Confidence.ESTIMATED : Confidence.PROVISIONAL;
 	}
 
 	/**
@@ -252,6 +327,18 @@ final class SmartTracker
 		return remaining;
 	}
 
+	/**
+	 * The game's days fit this period's timeline: the latest accepted rollover (even when later data
+	 * contradicted the model) or the activation, plus the days reported then, is still ahead and matches.
+	 */
+	boolean timelineFits(int days, long nowEpochSecond)
+	{
+		Observation latest = latestAccepted();
+		long end = latest != null ? latest.epochSecond + latest.newDays * DAY
+			: activationEpoch > 0 ? activationEpoch + activationDays * DAY : -1;
+		return end > 0 && fitsGameDays(days, end - nowEpochSecond);
+	}
+
 	/** An expiry {@code remaining} seconds away is still ahead and fits the game's whole days. */
 	static boolean fitsGameDays(int days, long remaining)
 	{
@@ -265,24 +352,47 @@ final class SmartTracker
 		return days >= expectedDays && days <= expectedDays + 1;
 	}
 
+	boolean isUnreadable()
+	{
+		return unreadable;
+	}
+
 	/**
-	 * Drops a provisional estimate that the game's day count disagrees with, or that has run out while
-	 * the game still reports days. Learning continues from the accepted rollovers, if any.
+	 * Drops an estimate that the game's day count disagrees with: a provisional or (since V1.2.3) an
+	 * Estimated one. A provisional estimate is also dropped when it has run out while the game still
+	 * reports days; an Estimated one then shows "Likely expired" instead (see {@link #checkExpiryPassed}).
+	 * Learning continues from the accepted rollovers, if any.
 	 *
 	 * @return true when this call dropped it
 	 */
 	boolean checkProvisional(int days, long nowEpochSecond)
 	{
-		if (days <= 0 || confidence() != Confidence.PROVISIONAL)
+		Confidence confidence = confidence();
+		if (days <= 0 || (confidence != Confidence.PROVISIONAL && confidence != Confidence.ESTIMATED))
 		{
 			return false;
 		}
 		long remaining = estimatedExpiry() - nowEpochSecond;
-		if (remaining > 0 && matchesGameDays(days, remaining))
+		// Daily drops vary by a few minutes (the consistency tolerance): one that came that much early fits too.
+		if (remaining > 0 && (matchesGameDays(days, remaining)
+			|| matchesGameDays(days, remaining - CONSISTENCY_TOLERANCE_SECONDS)))
 		{
 			return false;
 		}
-		clearActivation();
+		if (remaining <= 0 && confidence == Confidence.ESTIMATED)
+		{
+			return false; // Likely expired, then checkExpiryPassed
+		}
+		if (remaining <= 0)
+		{
+			if (-remaining < CONTRADICTION_GRACE_SECONDS)
+			{
+				return false; // the game's final change may lag a little; whole days are shown meanwhile
+			}
+			invalidate(Invalidation.ENDED_WITH_DAYS_LEFT, nowEpochSecond);
+			return true;
+		}
+		invalidate(Invalidation.DAY_MISMATCH, nowEpochSecond);
 		return true;
 	}
 
@@ -306,14 +416,7 @@ final class SmartTracker
 		{
 			return false;
 		}
-		if (latest == null)
-		{
-			clearActivation(); // only the provisional guess was wrong: back to learning
-		}
-		else
-		{
-			contradicted = true;
-		}
+		invalidate(Invalidation.ROLLOVER_MISSED, nowEpochSecond);
 		return true;
 	}
 
@@ -331,7 +434,7 @@ final class SmartTracker
 		{
 			return false;
 		}
-		contradicted = true;
+		invalidate(Invalidation.ENDED_WITH_DAYS_LEFT, nowEpochSecond);
 		return true;
 	}
 
@@ -360,15 +463,23 @@ final class SmartTracker
 	}
 
 	/**
-	 * "1|contradicted|prev,new,epoch,continuous,context,accepted;..." or, with a live activation,
-	 * "2|contradicted|activationEpoch,activationDays|...". Without one the V1.2.1 format is kept.
+	 * "1|contradicted|prev,new,epoch,continuous,context,accepted;..."; with an activation
+	 * "2|contradicted|activationEpoch,activationDays|..."; with a dropped estimate (V1.2.3)
+	 * "3|contradicted|activationEpoch,activationDays|reason,droppedAt,activationEpoch,activationDays|...".
+	 * The older formats are still written whenever they can hold the data.
 	 */
 	String serialize()
 	{
-		StringBuilder sb = new StringBuilder(activationEpoch > 0 ? "2|" : "1|").append(contradicted ? 1 : 0).append('|');
-		if (activationEpoch > 0)
+		String version = invalidation != null ? "3|" : activationEpoch > 0 ? "2|" : "1|";
+		StringBuilder sb = new StringBuilder(version).append(contradicted ? 1 : 0).append('|');
+		if (invalidation != null || activationEpoch > 0)
 		{
 			sb.append(activationEpoch).append(',').append(activationDays).append('|');
+		}
+		if (invalidation != null)
+		{
+			sb.append(invalidation.name()).append(',').append(invalidatedAt).append(',')
+				.append(invalidatedActivationEpoch).append(',').append(invalidatedActivationDays).append('|');
 		}
 		for (int i = 0; i < observations.size(); i++)
 		{
@@ -383,32 +494,45 @@ final class SmartTracker
 		return sb.toString();
 	}
 
-	/** Restores stored state; unreadable data gives an empty tracker rather than an error. */
+	/**
+	 * Restores stored state. Missing data gives an empty tracker; data that cannot be read (corrupt,
+	 * truncated or a newer format) gives an empty tracker marked {@link #isUnreadable()}.
+	 */
 	static SmartTracker parse(String stored)
 	{
 		SmartTracker tracker = new SmartTracker();
-		if (stored == null)
+		if (stored == null || stored.isEmpty())
 		{
 			return tracker;
 		}
 		String[] parts = stored.split("\\|", -1);
 		boolean v2 = parts.length == 4 && "2".equals(parts[0]);
-		if (!v2 && (parts.length != 3 || !"1".equals(parts[0])))
+		boolean v3 = parts.length == 5 && "3".equals(parts[0]);
+		if (!v2 && !v3 && (parts.length != 3 || !"1".equals(parts[0])))
 		{
-			return tracker;
+			return unreadable();
 		}
 		try
 		{
 			tracker.contradicted = "1".equals(parts[1]);
-			if (v2)
+			if (v2 || v3)
 			{
 				String[] a = parts[2].split(",");
 				tracker.activationEpoch = Long.parseLong(a[0]);
 				tracker.activationDays = Integer.parseInt(a[1]);
-				if (tracker.activationEpoch <= 0 || tracker.activationDays <= 0)
+				boolean none = tracker.activationEpoch == 0 && tracker.activationDays == 0 && v3;
+				if (!none && (tracker.activationEpoch <= 0 || tracker.activationDays <= 0))
 				{
-					return new SmartTracker();
+					return unreadable();
 				}
+			}
+			if (v3)
+			{
+				String[] d = parts[3].split(",");
+				tracker.invalidation = Invalidation.valueOf(d[0]);
+				tracker.invalidatedAt = Long.parseLong(d[1]);
+				tracker.invalidatedActivationEpoch = Long.parseLong(d[2]);
+				tracker.invalidatedActivationDays = Integer.parseInt(d[3]);
 			}
 			String items = parts[parts.length - 1];
 			if (!items.isEmpty())
@@ -423,8 +547,15 @@ final class SmartTracker
 		}
 		catch (RuntimeException e)
 		{
-			return new SmartTracker();
+			return unreadable();
 		}
+		return tracker;
+	}
+
+	private static SmartTracker unreadable()
+	{
+		SmartTracker tracker = new SmartTracker();
+		tracker.unreadable = true;
 		return tracker;
 	}
 }

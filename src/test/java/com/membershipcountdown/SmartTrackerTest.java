@@ -49,19 +49,24 @@ public class SmartTrackerTest
 		SmartTracker t = new SmartTracker();
 		assertEquals(Confidence.LEARNING, t.confidence());
 		t.recordDecrease(84, 83, T0, true, SETTLED, "LOGIN");
-		assertEquals(Confidence.ROLLOVER_OBSERVED, t.confidence());
+		assertEquals("V1.2.3: one rollover is a provisional estimate", Confidence.PROVISIONAL, t.confidence());
+		assertEquals(T0 + 83 * DAY, t.estimatedExpiry());
 		t.recordDecrease(83, 82, T0 + DAY + 90, true, SETTLED, "LOGIN"); // 90 s later in the day: consistent
 		assertEquals(Confidence.ESTIMATED, t.confidence());
 	}
 
 	@Test
-	public void inconsistentTimesOfDayGiveInsufficientData()
+	public void inconsistentTimesOfDayReanchorToTheLatestRollover()
 	{
 		SmartTracker t = new SmartTracker();
 		t.recordDecrease(84, 83, T0, true, SETTLED, "LOGIN");
 		t.recordDecrease(83, 82, T0 + DAY + 3 * HOUR, true, SETTLED, "LOGIN");
-		assertEquals(Confidence.INSUFFICIENT_DATA, t.confidence());
-		assertEquals(SmartTracker.NO_ESTIMATE, t.estimateRemainingSeconds(82, T0 + DAY + 4 * HOUR));
+		assertEquals("never promoted to Estimated", Confidence.PROVISIONAL, t.confidence());
+		assertTrue(t.reanchoredAfterConflict());
+		assertEquals("anchored to the newer rollover", T0 + DAY + 3 * HOUR + 82 * DAY, t.estimatedExpiry());
+		assertEquals(82 * DAY - HOUR, t.estimateRemainingSeconds(82, T0 + DAY + 4 * HOUR));
+		t.recordDecrease(82, 81, T0 + 2 * DAY + 3 * HOUR + 60, true, SETTLED, "LOGIN");
+		assertEquals("two consistent newer rollovers confirm it", Confidence.ESTIMATED, t.confidence());
 	}
 
 	@Test
@@ -77,7 +82,8 @@ public class SmartTrackerTest
 		SmartTracker t = new SmartTracker();
 		assertEquals("no estimate while learning", SmartTracker.NO_ESTIMATE, t.estimateRemainingSeconds(84, T0));
 		t.recordDecrease(84, 83, T0, true, SETTLED, "LOGIN");
-		assertEquals("one observation is not enough", SmartTracker.NO_ESTIMATE, t.estimateRemainingSeconds(83, T0 + HOUR));
+		assertEquals("V1.2.3: one observation gives a provisional estimate", 83 * DAY - HOUR,
+			t.estimateRemainingSeconds(83, T0 + HOUR));
 		t.recordDecrease(83, 82, T0 + DAY, true, SETTLED, "LOGIN");
 
 		// 6 hours after the last rollover, 82 days shown: 18h to the next rollover + 81 more days.
@@ -201,8 +207,11 @@ public class SmartTrackerTest
 		SmartTracker t = new SmartTracker();
 		t.recordActivation(T0, 1);
 		assertEquals(SmartTracker.NO_ESTIMATE, t.estimateRemainingSeconds(1, T0 + DAY));
-		assertTrue("ran out with days left: dropped", t.checkProvisional(1, T0 + DAY));
+		assertFalse("the game's final change may lag: not dropped yet", t.checkProvisional(1, T0 + DAY));
+		assertTrue("ran out with days left: dropped", t.checkProvisional(1, T0 + DAY + 11 * 60));
 		assertEquals(Confidence.LEARNING, t.confidence());
+		assertEquals(SmartTracker.Invalidation.ENDED_WITH_DAYS_LEFT, t.getInvalidation());
+		assertEquals("activation kept as history", T0, t.getInvalidatedActivationEpoch());
 	}
 
 	@Test
@@ -258,5 +267,52 @@ public class SmartTrackerTest
 		assertEquals(Confidence.LEARNING, SmartTracker.parse("2|0|x,14|").confidence());
 		assertEquals(Confidence.LEARNING, SmartTracker.parse("2|0|0,14|").confidence());
 		assertEquals(Confidence.LEARNING, SmartTracker.parse("2|0||").confidence());
+	}
+
+	@Test
+	public void invalidationHistorySurvivesSaveAndLoad()
+	{
+		SmartTracker t = new SmartTracker();
+		t.recordActivation(T0, 14);
+		assertTrue(t.checkProvisional(13, T0 + HOUR));
+		String saved = t.serialize();
+		assertTrue(saved, saved.startsWith("3|"));
+		SmartTracker loaded = SmartTracker.parse(saved);
+		assertEquals(SmartTracker.Invalidation.DAY_MISMATCH, loaded.getInvalidation());
+		assertEquals(T0, loaded.getInvalidatedActivationEpoch());
+		assertEquals("never restored", Confidence.LEARNING, loaded.confidence());
+		assertEquals(saved, loaded.serialize());
+	}
+
+	@Test
+	public void olderFormatsLoadUnchanged()
+	{
+		String v1 = "1|0|14,13," + T0 + ",1,SESSION,1";
+		String v2 = "2|0|" + (T0 - DAY) + ",14|" + "14,13," + T0 + ",1,SESSION,1";
+		assertEquals(v1, SmartTracker.parse(v1).serialize());
+		assertEquals(v2, SmartTracker.parse(v2).serialize());
+		assertEquals("V1.2.2 single rollover is reused", Confidence.PROVISIONAL, SmartTracker.parse(v1).confidence());
+		assertEquals(T0 + 13 * DAY, SmartTracker.parse(v1).estimatedExpiry());
+		assertEquals(Confidence.PROVISIONAL, SmartTracker.parse(v2).confidence());
+	}
+
+	@Test
+	public void singleRolloverCountsDownWithoutWrapping()
+	{
+		SmartTracker t = new SmartTracker();
+		t.recordDecrease(2, 1, T0, true, SETTLED, "LOGIN");
+		assertEquals(DAY - HOUR, t.estimateRemainingSeconds(1, T0 + HOUR));
+		assertEquals(1, t.estimateRemainingSeconds(1, T0 + DAY - 1));
+		assertEquals("no wrap to the next day", SmartTracker.NO_ESTIMATE, t.estimateRemainingSeconds(1, T0 + DAY));
+	}
+
+	@Test
+	public void renewalClearsEverythingIncludingHistory()
+	{
+		SmartTracker t = new SmartTracker();
+		t.recordActivation(T0, 14);
+		t.checkProvisional(13, T0 + HOUR);
+		t.reset();
+		assertEquals("1|0|", t.serialize());
 	}
 }

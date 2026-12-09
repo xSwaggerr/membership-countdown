@@ -255,7 +255,10 @@ public class ProvisionalTrackingTest extends PluginTestHarness
 
 		advance(Duration.ofHours(2)); // learning continues normally
 		serverSetsDays(13);
-		assertEquals(Confidence.ROLLOVER_OBSERVED, savedSmart(A).confidence());
+		assertEquals("V1.2.3: one live rollover gives a new provisional estimate",
+			Confidence.PROVISIONAL, savedSmart(A).confidence());
+		assertEquals("the dropped activation is kept as history", ACTIVATION, savedSmart(A).getInvalidatedActivationEpoch());
+		assertEquals(SmartTracker.Invalidation.ROLLOVER_MISSED, savedSmart(A).getInvalidation());
 	}
 
 	@Test
@@ -322,7 +325,8 @@ public class ProvisionalTrackingTest extends PluginTestHarness
 		advance(Duration.ofSeconds(30));
 		serverSetsDays(14);
 		advance(SETTLED);
-		assertEquals(Confidence.ROLLOVER_OBSERVED, savedSmart(A).confidence());
+		assertEquals(Confidence.PROVISIONAL, savedSmart(A).confidence());
+		assertEquals(1, savedSmart(A).acceptedCount());
 		assertNull(savedFor(A, AccountMembershipStore.INACTIVE_AT_KEY));
 		verify(notifier, never()).notify(anyString());
 	}
@@ -337,7 +341,9 @@ public class ProvisionalTrackingTest extends PluginTestHarness
 		advance(Duration.ofSeconds(60)); // data still arriving: not settled
 		serverSetsDays(14);
 		advance(SETTLED);
-		assertEquals(OLD_OBSERVATIONS, savedFor(A, AccountMembershipStore.SMART_TRACKING_KEY));
+		String saved = savedFor(A, AccountMembershipStore.SMART_TRACKING_KEY);
+		assertTrue("observations kept: " + saved,
+			saved.endsWith(OLD_OBSERVATIONS.substring(OLD_OBSERVATIONS.lastIndexOf('|'))));
 		assertNull(savedFor(A, AccountMembershipStore.INACTIVE_AT_KEY));
 	}
 

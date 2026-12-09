@@ -7,7 +7,6 @@ enum TrackingStatus
 	WAITING_FOR_GAME_DATA("Waiting for game data"),
 	SMART_LEARNING("Smart Tracking - Learning"),
 	SMART_PROVISIONAL("Smart Tracking - Provisional"),
-	SMART_ROLLOVER_OBSERVED("Smart Tracking - Rollover observed"),
 	SMART_ESTIMATED("Smart Tracking - Estimated"),
 	SMART_INSUFFICIENT_DATA("Smart Tracking - Insufficient data"),
 	SMART_LIKELY_EXPIRED("Smart Tracking - Likely expired (estimate passed, game not updated yet)"),
@@ -31,8 +30,6 @@ enum TrackingStatus
 		{
 			case PROVISIONAL:
 				return SMART_PROVISIONAL;
-			case ROLLOVER_OBSERVED:
-				return SMART_ROLLOVER_OBSERVED;
 			case ESTIMATED:
 				return SMART_ESTIMATED;
 			case INSUFFICIENT_DATA:

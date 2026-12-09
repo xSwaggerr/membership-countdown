@@ -31,6 +31,10 @@ final class AcceleratedScenarios
 			provisionalWithoutRollover(), zeroDuringHop(), zeroDuringLogin(), duplicateAndMultipleBonds(),
 			invalidMessages(), loginMessageWithoutRedemption(), mismatchingDays(), stalePending(), extension(),
 			reload()));
+		all.addAll(Arrays.asList(pluginOffAndOn(), restartWhilePluginOff(), offForTwoDays(), separateCharacters(),
+			singleRollover(), droppedRolloverEstimate(), v122Observation(), reportedLifecycle()));
+		all.addAll(Arrays.asList(hopStaleThenZero(), slowHop(), connectionLoss(), genuineExpiry(), profileSwitchEvents(),
+			prolongedZero(), estimatedMismatch(), unreadableData(), manualConfirmedZero(), manualTemporaryZero()));
 		return all;
 	}
 
@@ -298,7 +302,7 @@ final class AcceleratedScenarios
 				c.notified("likely expired", 1);
 				c.notified("reports 3 days of", 1);
 				c.notified("reports 1 day of", 1);
-				c.notified("", 4);
+				c.notifiedInAll("likely expired", "reports 3 days of", "reports 1 day of", "Membership renewed");
 			})
 			.build();
 	}
@@ -344,13 +348,18 @@ final class AcceleratedScenarios
 		return AcceleratedScenario.builder("Inconsistent rollover times")
 			.days(5)
 			.seed(observations("1|0|6,5," + (S + 150 - DAY) + ",1,SESSION,1", 5))
-			.at(0, "one rollover", c -> c.confidence(Confidence.ROLLOVER_OBSERVED))
-			.at(150 + 2 * HOUR, "next drop 2 h off", c ->
+			.at(0, "one rollover: provisional", c ->
+			{
+				c.confidence(Confidence.PROVISIONAL);
+				c.countdown(4 * DAY + 150);
+			})
+			.at(150 + 2 * HOUR, "next drop 2 h off: re-anchored, never Estimated", c ->
 			{
 				c.setDays(4);
 				c.accepted(2);
-				c.confidence(Confidence.INSUFFICIENT_DATA);
-				c.line("4 days left");
+				c.confidence(Confidence.PROVISIONAL);
+				c.countdown(4 * DAY);
+				c.tooltipContains("Re-anchored to the latest rollover");
 			})
 			.build();
 	}
@@ -535,6 +544,434 @@ final class AcceleratedScenarios
 				c.notified("Membership increased by 14 days.", 1);
 				c.confidence(Confidence.LEARNING);
 				c.line("28 days left");
+			})
+			.build();
+	}
+
+	/** Simulated Bond: settled non-member session, redemption at 240 s, relog with 14 days at 409 s. */
+	private static void bondAndRelog(AcceleratedScenario.Builder b)
+	{
+		b.at(240, "Bond redeemed", c -> c.redemption(14))
+			.at(409, "relog with 14 days", c ->
+			{
+				c.relog(14, 14);
+				c.confidence(Confidence.PROVISIONAL);
+				c.activation(S + 240);
+			});
+	}
+
+	/** Provisional from the redemption, with the time that passed counted. */
+	private static void stillFromRedemption(AcceleratedRunner.Context c)
+	{
+		c.confidence(Confidence.PROVISIONAL);
+		c.activation(S + 240);
+		c.countdown(S + 240 + 14 * DAY - c.now());
+		c.tooltipContains("Estimated from membership activation.");
+		c.notified("", 0);
+	}
+
+	static AcceleratedScenario pluginOffAndOn()
+	{
+		AcceleratedScenario.Builder b = AcceleratedScenario.builder("Plugin turned off and on (simulated, same object)");
+		bondAndRelog(b);
+		return b.at(409 + HOUR, "plugin off", AcceleratedRunner.Context::pluginOff)
+			.at(409 + 2 * HOUR, "plugin on", c ->
+			{
+				c.pluginOn();
+				stillFromRedemption(c);
+			})
+			.at(409 + 2 * HOUR + 300, "settled again: nothing reset", AcceleratedScenarios::stillFromRedemption)
+			.build();
+	}
+
+	static AcceleratedScenario restartWhilePluginOff()
+	{
+		AcceleratedScenario.Builder b = AcceleratedScenario.builder("Client restart while the plugin is off (simulated)");
+		bondAndRelog(b);
+		return b.at(409 + HOUR, "plugin off", AcceleratedRunner.Context::pluginOff)
+			.at(409 + 2 * HOUR, "relog while off; days 0 at first", c -> c.serverDays(0))
+			.at(409 + 2 * HOUR + 30, "days arrive while off", c -> c.serverDays(14))
+			.at(409 + 3 * HOUR, "simulated restart, plugin on while logged in", c ->
+			{
+				c.reload();
+				stillFromRedemption(c);
+			})
+			.build();
+	}
+
+	static AcceleratedScenario offForTwoDays()
+	{
+		AcceleratedScenario.Builder b = AcceleratedScenario.builder("Plugin off for 2 days, rollovers missed");
+		bondAndRelog(b);
+		return b.at(409 + HOUR, "plugin off", AcceleratedRunner.Context::pluginOff)
+			.at(240 + DAY + 7, "game drops to 13 while off", c -> c.serverDays(13))
+			.at(240 + 2 * DAY + 7, "game drops to 12 while off", c -> c.serverDays(12))
+			.at(240 + 2 * DAY + 3 * HOUR, "plugin on", c ->
+			{
+				c.pluginOn();
+				stillFromRedemption(c);
+				c.accepted(0);
+			})
+			.build();
+	}
+
+	static AcceleratedScenario separateCharacters()
+	{
+		String other = "1|0|31,30," + (S - 5 * HOUR) + ",1,SESSION,1";
+		AcceleratedScenario.Builder b = AcceleratedScenario.builder("Each character keeps its own data")
+			.seed((store, profile, start) ->
+			{
+				String second = AcceleratedRunner.otherProfile(profile);
+				store.set(second, AccountMembershipStore.SMART_TRACKING_KEY, other);
+				store.set(second, AccountMembershipStore.LAST_KNOWN_DAYS_KEY, "30");
+			});
+		bondAndRelog(b);
+		return b.at(409 + HOUR, "plugin off and on", c ->
+			{
+				c.pluginOff();
+				c.pluginOn();
+				stillFromRedemption(c);
+				c.check("second character untouched", other, c.otherSim(AccountMembershipStore.SMART_TRACKING_KEY));
+				c.check("second character's days untouched", "30", c.otherSim(AccountMembershipStore.LAST_KNOWN_DAYS_KEY));
+			})
+			.build();
+	}
+
+	static AcceleratedScenario singleRollover()
+	{
+		return AcceleratedScenario.builder("First rollover gives a provisional countdown")
+			.days(14)
+			.seed(observations("1|0|", 14))
+			.at(0, "learning: whole days", c ->
+			{
+				c.confidence(Confidence.LEARNING);
+				c.line("14 days left");
+			})
+			.at(600, "first live rollover", c ->
+			{
+				c.setDays(13);
+				c.confidence(Confidence.PROVISIONAL);
+				c.countdown(13 * DAY);
+				c.expiry(S + 600 + 13 * DAY);
+				c.tooltipContains("Smart Tracking - Provisional");
+				c.tooltipContains("Estimated from first rollover.");
+				c.tooltipContains("Live rollovers observed: 1");
+			})
+			.at(600 + 6 * HOUR, "time passes", c -> c.countdown(13 * DAY - 6 * HOUR))
+			.at(600 + DAY + 60, "second rollover at the same time", c ->
+			{
+				c.setDays(12);
+				c.confidence(Confidence.ESTIMATED);
+				c.countdown(12 * DAY);
+				c.tooltipContains("Smart Tracking - Estimated");
+				c.tooltipContains("Live rollovers observed: 2");
+			})
+			.build();
+	}
+
+	static AcceleratedScenario droppedRolloverEstimate()
+	{
+		return AcceleratedScenario.builder("Predicted rollover missing after the first one")
+			.days(14)
+			.seed(observations("1|0|", 14))
+			.at(600, "first live rollover", c ->
+			{
+				c.setDays(13);
+				c.confidence(Confidence.PROVISIONAL);
+			})
+			.at(600 + DAY + 11 * 60, "no drop by the prediction + grace", c ->
+			{
+				c.confidence(Confidence.INSUFFICIENT_DATA);
+				c.line("13 days left");
+				c.accepted(1);
+				c.tooltipContains("Previous estimate dropped: a predicted rollover did not happen.");
+			})
+			.at(600 + DAY + 3 * HOUR, "a later live rollover re-anchors", c ->
+			{
+				c.setDays(12);
+				c.confidence(Confidence.PROVISIONAL);
+				c.countdown(12 * DAY);
+				c.tooltipContains("Re-anchored to the latest rollover");
+			})
+			.build();
+	}
+
+	static AcceleratedScenario v122Observation()
+	{
+		return AcceleratedScenario.builder("V1.2.2 single observation reused")
+			.days(13)
+			.seed(observations("1|0|14,13," + (S - 2 * HOUR) + ",1,SESSION,1", 13))
+			.at(0, "provisional at once", c ->
+			{
+				c.confidence(Confidence.PROVISIONAL);
+				c.countdown(13 * DAY - 2 * HOUR);
+				c.accepted(1);
+				c.tooltipContains("Estimated from first rollover.");
+			})
+			.build();
+	}
+
+	static AcceleratedScenario reportedLifecycle()
+	{
+		AcceleratedScenario.Builder b = AcceleratedScenario.builder("Reported lifecycle: Bond, off, restart, on (simulated)");
+		bondAndRelog(b);
+		return b.at(409 + 2 * HOUR, "plugin off about an hour before an update", AcceleratedRunner.Context::pluginOff)
+			.at(409 + 3 * HOUR, "update: logged out, client restarted, plugin still off", c -> c.serverDays(0))
+			.at(409 + 3 * HOUR + 2400, "logged in again with the plugin off", c -> c.serverDays(14))
+			.at(409 + 3 * HOUR + 2700, "plugin on while logged in", c ->
+			{
+				c.reload();
+				stillFromRedemption(c);
+			})
+			.at(240 + DAY + 7, "first rollover at the redemption's time", c ->
+			{
+				c.setDays(13);
+				c.confidence(Confidence.PROVISIONAL);
+				c.countdown(13 * DAY); // re-anchored: rollover + 13 days
+				c.tooltipContains("Estimated from membership activation, re-anchored to a live rollover.");
+			})
+			.build();
+	}
+
+	private static final String ESTIMATED_14 = "1|0|16,15," + (S - HOUR - DAY) + ",1,SESSION,1;15,14," + (S - HOUR) + ",1,SESSION,1";
+
+	/** Nothing a false expiry or renewal would change has changed. */
+	private static void nothingLost(AcceleratedRunner.Context c, String smart)
+	{
+		c.saved(AccountMembershipStore.SMART_TRACKING_KEY, smart);
+		c.saved(AccountMembershipStore.EXPIRED_AT_KEY, null);
+		c.saved(AccountMembershipStore.INACTIVE_AT_KEY, null);
+		c.notified("", 0);
+	}
+
+	static AcceleratedScenario hopStaleThenZero()
+	{
+		return AcceleratedScenario.builder("World hop: old days, then 0 while loading")
+			.days(14)
+			.seed(observations(ESTIMATED_14, 14))
+			.at(200, "HOPPING; refreshes still read the old 14", c ->
+			{
+				c.gameState(net.runelite.api.GameState.HOPPING);
+				c.refresh();
+				c.refresh();
+			})
+			.at(203, "LOADING; the client cleared the value to 0", c ->
+			{
+				c.gameState(net.runelite.api.GameState.LOADING);
+				c.setDays(0);
+				c.refresh();
+			})
+			.at(205, "LOGGED_IN, then the new world's 14", c ->
+			{
+				c.gameState(net.runelite.api.GameState.LOGGED_IN);
+				c.refresh();
+				c.setDays(14);
+			})
+			.at(400, "no false expiry, renewal or data loss", c ->
+			{
+				nothingLost(c, ESTIMATED_14);
+				c.confidence(Confidence.ESTIMATED);
+				c.countdown(14 * DAY - HOUR - 400);
+			})
+			.build();
+	}
+
+	static AcceleratedScenario slowHop()
+	{
+		return AcceleratedScenario.builder("Slow world hop, value a minute late")
+			.days(14)
+			.seed(observations("1|0|15,14," + (S - HOUR) + ",1,SESSION,1", 14))
+			.at(200, "HOPPING", c -> c.gameState(net.runelite.api.GameState.HOPPING))
+			.at(215, "LOADING with 0", c ->
+			{
+				c.gameState(net.runelite.api.GameState.LOADING);
+				c.setDays(0);
+			})
+			.at(225, "LOGGED_IN, value still 0", c -> c.gameState(net.runelite.api.GameState.LOGGED_IN))
+			.at(285, "value back", c -> c.setDays(14))
+			.at(500, "nothing lost", c ->
+			{
+				nothingLost(c, "1|0|15,14," + (S - HOUR) + ",1,SESSION,1");
+				c.confidence(Confidence.PROVISIONAL);
+			})
+			.build();
+	}
+
+	static AcceleratedScenario connectionLoss()
+	{
+		return AcceleratedScenario.builder("Connection lost and reconnected")
+			.days(14)
+			.seed(observations(ESTIMATED_14, 14))
+			.at(300, "connection lost; value reads 0", c ->
+			{
+				c.gameState(net.runelite.api.GameState.CONNECTION_LOST);
+				c.setDays(0);
+			})
+			.at(330, "reconnected", c -> c.gameState(net.runelite.api.GameState.LOGGED_IN))
+			.at(333, "value back", c -> c.setDays(14))
+			.at(600, "nothing lost", c -> nothingLost(c, ESTIMATED_14))
+			.build();
+	}
+
+	static AcceleratedScenario genuineExpiry()
+	{
+		return AcceleratedScenario.builder("Genuine expiry in a settled session, then renewal")
+			.days(1)
+			.seed(observations("1|0|2,1," + (S + 600 - DAY) + ",1,SESSION,1", 1))
+			.at(300, "settled, last day", c -> c.confidence(Confidence.PROVISIONAL))
+			.at(605, "the game ends membership live", c ->
+			{
+				c.setDays(0);
+				c.line("Expired");
+				c.checkTrue("expiry marker saved", c.sim(AccountMembershipStore.EXPIRED_AT_KEY) != null, null);
+			})
+			.at(4000, "renewed; seen at the next login", c ->
+			{
+				c.relog(14, 14);
+				c.saved(AccountMembershipStore.EXPIRED_AT_KEY, null);
+				c.notified("Membership renewed", 1);
+				c.accepted(0);
+			})
+			.build();
+	}
+
+	static AcceleratedScenario profileSwitchEvents()
+	{
+		String smart = "1|0|15,14," + (S - HOUR) + ",1,SESSION,1";
+		String other = "1|0|31,30," + (S - 5 * HOUR) + ",1,SESSION,1";
+		return AcceleratedScenario.builder("Profile switch and other characters' settings events")
+			.days(14)
+			.seed((store, profile, start) ->
+			{
+				store.set(profile, AccountMembershipStore.SMART_TRACKING_KEY, smart);
+				store.set(profile, AccountMembershipStore.LAST_KNOWN_DAYS_KEY, "14");
+				store.set(AcceleratedRunner.otherProfile(profile), AccountMembershipStore.SMART_TRACKING_KEY, other);
+			})
+			.at(200, "profile switch values and another character's values arrive", c ->
+			{
+				c.configEvent(null, MembershipCountdownConfig.TRACKING_MODE_KEY, "MANUAL");
+				c.configEvent(null, MembershipCountdownConfig.EXPIRY_DATE_KEY, "2031-01-01");
+				c.configEvent(null, MembershipCountdownConfig.RESET_SMART_KEY, "true");
+				c.configEvent("rsprofile.other", MembershipCountdownConfig.TRACKING_MODE_KEY, "AUTOMATIC");
+			})
+			.at(201, "nothing changed for either character", c ->
+			{
+				c.saved(MembershipCountdownConfig.TRACKING_MODE_KEY, null);
+				c.saved(MembershipCountdownConfig.EXPIRY_DATE_KEY, null);
+				c.saved(AccountMembershipStore.SMART_TRACKING_KEY, smart);
+				c.check("other character untouched", other, c.otherSim(AccountMembershipStore.SMART_TRACKING_KEY));
+				c.status(TrackingStatus.SMART_PROVISIONAL);
+				c.check("no settings chat", 0, c.chats(""));
+			})
+			.build();
+	}
+
+	static AcceleratedScenario prolongedZero()
+	{
+		return AcceleratedScenario.builder("Zero for over 2 minutes after login")
+			.days(14)
+			.seed(observations(ESTIMATED_14, 14))
+			.at(100, "relog; the value stays 0", c -> c.relog(0, 0))
+			.at(250, "still 0 after the settle time", c -> c.status(TrackingStatus.NO_ACTIVE_MEMBERSHIP))
+			.at(260, "value arrives and fits the estimate", c -> c.setDays(14))
+			.at(400, "nothing lost", c ->
+			{
+				nothingLost(c, ESTIMATED_14);
+				c.confidence(Confidence.ESTIMATED);
+			})
+			.build();
+	}
+
+	static AcceleratedScenario estimatedMismatch()
+	{
+		return AcceleratedScenario.builder("Estimated no longer fits the game's days")
+			.days(10)
+			.seed(observations(ESTIMATED_14, 10))
+			.at(0, "dropped with a reason; whole days", c ->
+			{
+				c.confidence(Confidence.INSUFFICIENT_DATA);
+				c.status(TrackingStatus.SMART_INSUFFICIENT_DATA);
+				c.line("10 days left");
+				c.accepted(2);
+				c.tooltipContains("Previous estimate dropped: the game's day count did not match it.");
+			})
+			.at(3 * HOUR, "a live rollover recovers", c ->
+			{
+				c.setDays(9);
+				c.confidence(Confidence.PROVISIONAL);
+				c.countdown(9 * DAY);
+			})
+			.build();
+	}
+
+	static AcceleratedScenario unreadableData()
+	{
+		String unreadable = "9|0|from,a,newer|version";
+		return AcceleratedScenario.builder("Unreadable saved data is kept")
+			.days(14)
+			.seed(observations(unreadable, 14))
+			.at(0, "copy kept, learning", c ->
+			{
+				c.saved(AccountMembershipStore.SMART_TRACKING_UNREADABLE_KEY, unreadable);
+				c.confidence(Confidence.LEARNING);
+				c.line("14 days left");
+				c.tooltipContains("Saved data could not be read; a copy was kept.");
+			})
+			.at(600, "a live rollover is saved; the copy stays", c ->
+			{
+				c.setDays(13);
+				c.confidence(Confidence.PROVISIONAL);
+				c.saved(AccountMembershipStore.SMART_TRACKING_UNREADABLE_KEY, unreadable);
+			})
+			.build();
+	}
+
+	/** Simulated Manual mode with an expiration 14 days after the scenario start (UTC). */
+	private static AcceleratedScenario.Seed manualExpiration()
+	{
+		return (store, profile, start) ->
+		{
+			java.time.LocalDateTime end = java.time.LocalDateTime.ofEpochSecond(start + 14 * DAY, 0, java.time.ZoneOffset.UTC);
+			store.set(profile, MembershipCountdownConfig.TRACKING_MODE_KEY, "MANUAL");
+			store.set(profile, MembershipCountdownConfig.EXPIRY_DATE_KEY, end.toLocalDate().toString());
+			store.set(profile, MembershipCountdownConfig.EXPIRY_TIME_KEY, end.toLocalTime().toString() + ":00");
+			store.set(profile, MembershipCountdownConfig.TIME_ZONE_KEY, "UTC");
+			store.set(profile, AccountMembershipStore.LAST_KNOWN_DAYS_KEY, "14");
+		};
+	}
+
+	static AcceleratedScenario manualConfirmedZero()
+	{
+		return AcceleratedScenario.builder("Manual date while the game confirms 0 days")
+			.days(0)
+			.seed(manualExpiration())
+			.at(30, "0 not yet confirmed: no warning", c -> c.status(TrackingStatus.MANUAL_CONFIGURED))
+			.at(130, "0 confirmed in a settled session: outdated", c ->
+			{
+				c.status(TrackingStatus.MANUAL_OUTDATED);
+				c.notified("fewer membership days", 1);
+			})
+			.build();
+	}
+
+	static AcceleratedScenario manualTemporaryZero()
+	{
+		return AcceleratedScenario.builder("Manual date through a hop's temporary 0")
+			.days(14)
+			.seed(manualExpiration())
+			.at(200, "hop with 0 while loading", c ->
+			{
+				c.gameState(net.runelite.api.GameState.HOPPING);
+				c.refresh();
+				c.gameState(net.runelite.api.GameState.LOADING);
+				c.setDays(0);
+				c.gameState(net.runelite.api.GameState.LOGGED_IN);
+			})
+			.at(260, "value back", c -> c.setDays(14))
+			.at(500, "no warning", c ->
+			{
+				c.status(TrackingStatus.MANUAL_CONFIGURED);
+				c.notified("", 0);
 			})
 			.build();
 	}

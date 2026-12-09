@@ -1,8 +1,12 @@
 package com.membershipcountdown;
 
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /** Developer-only: results of an automated TEST MODE run. Test sources only. */
 final class TestReport
@@ -27,10 +31,16 @@ final class TestReport
 	}
 
 	private static final int MAX_LISTED_FAILURES = 25;
+	/** Kept equal to build.gradle's version by a test. */
+	static final String PLUGIN_VERSION = "1.2.3";
 
 	final List<ScenarioResult> results = new ArrayList<>();
 	final List<String> failures = new ArrayList<>();
 	final List<String> notes = new ArrayList<>();
+	/** The player's settings that the checks adapted to (true = on), in a fixed order. */
+	final Map<String, Boolean> settings = new LinkedHashMap<>();
+	/** Local date and time the run started. */
+	final String startedAt = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.ROOT));
 	String stopReason;
 	long elapsedNanos;
 	long virtualSeconds;
@@ -67,7 +77,25 @@ final class TestReport
 
 	String format()
 	{
-		StringBuilder sb = new StringBuilder("Membership Countdown - Automated Test Report\n");
+		long scenariosPassed = results.stream().filter(ScenarioResult::isPass).count();
+		StringBuilder sb = new StringBuilder("Membership Countdown - Automated Test Report\n")
+			.append("Run: ").append(startedAt).append(" (local time), plugin version ").append(PLUGIN_VERSION).append('\n')
+			.append("Scenarios: ").append(results.size()).append(" (").append(scenariosPassed).append(" passed, ")
+			.append(results.size() - scenariosPassed).append(" failed)\n");
+		if (!settings.isEmpty())
+		{
+			StringBuilder on = new StringBuilder();
+			settings.forEach((k, v) -> on.append(on.length() == 0 ? "" : " ").append(k).append(v ? "=on" : "=off"));
+			sb.append("Settings: ").append(on).append('\n');
+			settings.forEach((k, v) ->
+			{
+				if (!v)
+				{
+					sb.append("Note: setting '").append(k).append("' is off; the checks that depend on it expect "
+						+ "the plugin's behaviour with it off.\n");
+				}
+			});
+		}
 		for (ScenarioResult r : results)
 		{
 			sb.append("- ").append(r.name).append(": ").append(r.isPass() ? "PASS" : "FAIL")
@@ -105,8 +133,9 @@ final class TestReport
 				+ "daily drops at scripted times; the final drop 52 s late; message texts as seen in one real redemption.\n")
 			.append("Real-world uncertainties: whether membership days count from redemption or from the relog, "
 				+ "when the real daily drop happens, and other message wordings.\n")
-			.append("Covered by headless tests only: character switching, Manual and Automatic modes, setting "
-				+ "changes while logged out, release jar contents.");
+			.append("Covered by headless tests only: real character switching, real RuneLite profile switches, "
+				+ "Automatic mode, setting changes while logged out, each combination of the settings above, release "
+				+ "jar contents.");
 		return sb.toString();
 	}
 }

@@ -37,8 +37,16 @@ hours, minutes or seconds in this mode.
 Learns **when** your membership day counter ticks down by watching it while you play, and then shows an estimated
 countdown such as `Membership: ~10d 19h 34m`. The `~` always marks the value as an estimate.
 
-- While learning, it shows whole days. It needs two day changes observed **live** (while you stay logged in,
-  without logging out or switching worlds), on different days and at a consistent time of day.
+- While learning (no usable data yet), it shows whole days, e.g. `14 days left`.
+- **Provisional estimate after the first day change:** as soon as one day change is observed **live** (while you
+  stay logged in, without logging out or switching worlds, at least two minutes into the session), the countdown
+  starts: the time of that change plus the days the game reported right after it, e.g. `Membership: ~12d 23h 59m`.
+  Tooltip: *Smart Tracking - Provisional* / *Estimated from first rollover.* / *Live rollovers observed: 1*. A day
+  change observed live by version 1.2.2 is reused automatically after updating.
+- **Estimated after two:** a second live day change at the same time of day (within 5 minutes) on a later day makes
+  it a normal *Estimated* countdown. If a newer live day change happens at a different time of day, the estimate is
+  re-anchored to the newer one and stays *Provisional* (*Re-anchored to the latest rollover*); it is never promoted
+  on inconsistent data.
 - **Provisional estimate after activation:** when you redeem a Bond on a character that has had no membership
   for at least two minutes of the session, the game confirms it in chat ("You've gained 14 days of membership.")
   but keeps showing *None* until you log out and back in. The plugin remembers the time of that message (tooltip:
@@ -55,9 +63,13 @@ countdown such as `Membership: ~10d 19h 34m`. The `~` always marks the value as 
   - The first live day change re-anchors the estimate to that change's time; the second one makes it a normal
     *Estimated* countdown.
   - If the game disagrees (the counter drops earlier, or not within 10 minutes of the predicted time), the
-    provisional estimate is dropped and whole days are shown while learning continues.
-  - A provisional estimate never shows *Likely expired* and never marks membership as *Expired*; at its end it
-    shows the game's remaining days until the game itself reports 0.
+    provisional estimate is dropped and whole days are shown while learning continues. The tooltip says why
+    (*Previous estimate dropped: ...* / *Waiting for a live rollover.*). The original activation time is kept as
+    history but never used again automatically.
+  - A provisional estimate never shows *Likely expired* and cannot by itself mark membership as *Expired*; at its
+    end it shows the game's remaining days until the game itself reports 0. A 0-day value that the game reports
+    while you stay logged in, in a settled session (at least two minutes in, not hopping or loading), still
+    confirms the expiry and shows *Expired*.
   - Membership noticed only at login without a redemption message, or an extension of active membership, gives no
     provisional estimate.
 - Day changes noticed only at login or after a world switch are recorded but not trusted, because their exact time
@@ -65,9 +77,15 @@ countdown such as `Membership: ~10d 19h 34m`. The `~` always marks the value as 
 - If the estimate stops matching the game, it falls back to whole days (*Insufficient data*).
 - When the estimate passes while the game still reports a day, the line reads *Likely expired*. Once the game
   reports 0 days, it reads *Expired*. If membership is renewed, the plugin notices, notifies you and starts learning
-  again.
+  again. A saved *Expired* marker that the learned estimate clearly contradicts (the game's days still match it) is
+  withdrawn instead of discarding the learned data.
+- An increase in days noticed only at login is reported neutrally ("extended or renewed while away"), because the
+  plugin cannot tell an extension from a renewal it did not see.
 - A new membership after a period without one, including an expiry that happened while you were logged out,
   starts fresh: day changes learned during the previous membership are discarded.
+- Learned data is kept per character when the plugin is turned off and on, while it stays off across logouts,
+  character switches and client restarts, and for any length of time. The countdown accounts for the real time that
+  passed meanwhile; day changes that happened while the plugin was off are not counted as live observations.
 
 ### Manual
 A countdown to an expiration date, time and time zone that you enter yourself, for example from your Jagex account
@@ -86,8 +104,22 @@ page. Optionally, it checks your entry against the game's remaining days and tel
 - Bond detection relies on the exact wording of the game's redemption and login messages, as seen in one real
   redemption. The detection itself has so far been tested only with simulated messages; if the game words them
   differently, the plugin simply falls back to learning from the game's days.
-- "No membership" is only trusted after the game has reported 0 days for two minutes of a session. If membership
-  data ever took that long to arrive for a member, the plugin could treat it as a new membership and relearn.
+- "No membership" is only trusted after the game has reported 0 days for two minutes of a session. Values read while
+  hopping worlds, loading or reconnecting are ignored. If membership data ever took longer than two minutes to arrive,
+  learned data that still matches the returning days is kept; only *Learning* data (which has no timeline to compare)
+  would be restarted as a new membership. These protections are designed for the transitions tested so far; not
+  every possible world-hop, reconnect or expiry sequence can be ruled out.
+- Free-to-play worlds: in real-client testing, a character's learned data survived visiting a free-to-play world,
+  staying there for more than three minutes and returning to a members' world. Other cases have not been verified,
+  such as a day change or a membership expiry happening while on a free-to-play world, or very long stays there.
+- A day change noticed only at login after a long time away cannot always be told apart from a Bond redeemed shortly
+  before the previous membership ended; the plugin then starts learning again rather than guess.
+- Learned data is saved to disk by RuneLite itself (every few minutes and when the client closes normally). If the
+  client is killed or crashes, the last few minutes of changes can be lost; RuneLite offers no safe way for a plugin to
+  save earlier.
+- If saved tracking data cannot be read (for example after using a newer version and going back), the plugin keeps
+  a copy, says so in the tooltip and starts learning again. An older version may still overwrite newer data; going
+  back to an older version is not supported.
 - A wrong estimate can show *Likely expired* for up to 10 minutes before the plugin falls back to whole days.
 - Manual mode is exactly as accurate as the time you enter.
 - After a membership expires, you may be able to stay on your current members' world for a while; this has not been
@@ -126,6 +158,9 @@ Notes:
   tooltip always shows it.
 - Tracking mode and Manual expiration can only be changed while logged in. A change made at the login screen is
   undone, and a chat message explains this at the next login.
+- Switching RuneLite settings profiles does not change a character's tracking mode or Manual expiration; those
+  belong to the character, not to the settings profile. Settings events for other characters are ignored. This has
+  been tested with simulated profile switches only.
 - **Notifications are delivered by RuneLite.** RuneLite's own *Notifications* settings (wrench → RuneLite →
   Notifications) decide whether you see them. With tray notifications, game message notifications and
   "send notifications when focused" all off, a notification sent while you look at the game is not visible.
@@ -136,12 +171,14 @@ Notes:
 
 ## Per-character data and privacy
 
-- All membership data is stored in RuneLite's per-character (RuneScape profile) configuration on your computer:
-  tracking mode, manual expiration, last known day count, learned observations, notification state and whether an
-  expiry was confirmed. Characters never share data, and character names are not used as identifiers.
+- All membership data is stored in RuneLite's per-character (RuneScape profile) configuration: tracking mode,
+  manual expiration, last known day count, learned observations, notification state and whether an expiry was
+  confirmed. Characters never share data, and character names are not used as identifiers.
 - The plugin only **reads** membership values that the game sends to the client (the remaining days and the member
   flag); it never changes game state.
-- **No data leaves your computer:** the plugin makes no network requests and uses no external services.
+- **The plugin makes no network requests** and uses no external services. Its data is saved by RuneLite like any
+  other plugin setting: if you use a RuneLite account, RuneLite may sync your plugin settings, including this
+  plugin's stored tracking data, to RuneLite's servers. Without a RuneLite account it stays on your computer.
 - Diagnostic messages are written to the RuneLite log only at debug level (see *Development*) and never include
   names, account identifiers or credentials.
 
@@ -190,19 +227,30 @@ event to the next), then tick:
 - *Run all scenarios* - scenarios A-G, the lifecycle and extra edge cases (missed, inconsistent and early
   rollovers, invalidated Provisional estimates, temporary zeros while hopping or logging in, duplicate and multiple
   Bonds, invalid and player messages, a login message without a redemption, mismatching days, a stale pending
-  activation, an extension and a reload). At Instant speed the whole run takes well under a second.
+  activation, an extension and a reload), plus the plugin turned off and on, a client restart while it is off, two
+  days off with missed day changes, separate characters, a first-rollover countdown, a dropped rollover estimate,
+  reused 1.2.2 data, the reported lifecycle, world hops (old days, then 0 while loading; slow hops), a lost
+  connection, a genuine expiry and renewal, profile-switch and other characters' settings events, a prolonged 0, an
+  Estimated mismatch, unreadable saved data and Manual dates against a confirmed or temporary 0. Turning the plugin off and on and restarting the client are
+  simulated with the plugin's own start-up code; they are not real RuneLite restarts. At Instant speed the whole run takes well under a second.
 - *Stop automated testing* - stops safely. Turning off TEST MODE or accelerated testing, or logging out, also stops it.
-- *Show last test report* - writes the summary and failed scenarios to the chat. The full report is in *Last test
-  report* (close and reopen the settings to refresh it) and in the client log.
+- *Show last test report* - writes the latest run's summary, failed scenarios and failed checks (expected and
+  actual values) to the chat. The full report is in the client log. The report is kept by the plugin and is not a
+  settings field, so an open settings panel can no longer replace it with an older one; after a client restart the
+  last saved report is shown.
 
 Reading the report: every scenario is PASS only when its checks ran and none failed. Each failure gives the
 scenario, the check, the expected and actual value, the simulated time, the tracking status, the confidence and the
 day values. The report separates what was verified (the plugin's behaviour for the scripted inputs) from what was
 simulated (assumed server behaviour, such as when the days change) and from what still needs a real account. Runs
 use only the TEST MODE data, which they clear when they finish; real character data is compared before and after
-every scenario. Some checks fail by design when warnings, notifications or the estimate are turned off; the report
-notes this. Character switching, Manual and Automatic modes and settings changed while logged out are covered by the
-headless tests instead.
+every scenario. Each report starts with the run's date and time, the plugin version, the scenario and check counts
+and the settings that change what the plugin shows or sends (estimate, membership validation, warnings and each
+notification). Checks follow your own values for these, which runs only read: with a setting off they verify the
+behaviour with it off (for example, whole days instead of a countdown, or no notification) instead of failing, and
+the report notes each setting that is off. Seconds, colours and the layout do not affect the checks. Real character
+and RuneLite profile switches, Automatic mode, settings changed while logged out and every combination of the
+settings above are covered by the headless tests instead.
 
 ## Project structure
 
@@ -224,6 +272,20 @@ src/test/java/com/membershipcountdown/   unit tests, simulations, TEST MODE, dev
 
 ## Changelog
 
+- **1.2.3:**
+  - Smart Tracking shows a *Provisional* countdown after the first day change it sees live, and becomes
+    *Estimated* after two consistent ones. Day changes learned by 1.2.2 are reused.
+  - Better protection against false expiries, false renewal notifications and lost learned data during world
+    hops, loading screens, reconnects, logins and when the plugin is turned back on.
+  - Switching RuneLite settings profiles no longer changes a character's tracking settings or shows a false
+    "not saved" message.
+  - An estimate that stops matching the game falls back to whole days, and the tooltip says why.
+  - An increase in days noticed only at login is described neutrally ("extended or renewed while away").
+  - Saved tracking data that cannot be read is kept as a copy instead of being overwritten.
+  - Manual mode warns when the game confirms 0 days but your entered date is later (if validation is on).
+  - Developer-only TEST MODE: more scenarios, checks that follow your own settings, and a test report that is
+    no longer replaced by an older one.
+  - Estimates remain estimates, not guaranteed expiration times.
 - **1.2.2:** Smart Tracking shows a *Provisional* estimate from the moment a Bond is redeemed (the game's
   redemption message, checked against the game's days after the relog it requires) or from membership days that
   appear while logged in, refined by later live day changes. A setting changed at the login screen is now

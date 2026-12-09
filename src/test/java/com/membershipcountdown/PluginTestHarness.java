@@ -20,6 +20,7 @@ import net.runelite.client.Notifier;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.events.ConfigChanged;
+import net.runelite.client.events.RuneScapeProfileChanged;
 import net.runelite.client.ui.overlay.tooltip.TooltipManager;
 import org.junit.Before;
 import static org.mockito.ArgumentMatchers.any;
@@ -181,6 +182,42 @@ abstract class PluginTestHarness
 			}
 
 			@Override
+			public boolean validateMembership()
+			{
+				return flag("validateMembership", true);
+			}
+
+			@Override
+			public boolean showEstimate()
+			{
+				return flag("showEstimate", true);
+			}
+
+			@Override
+			public boolean notifyOutdated()
+			{
+				return flag("notifyOutdated", true);
+			}
+
+			@Override
+			public boolean notifyThreeDays()
+			{
+				return flag("notifyThreeDays", true);
+			}
+
+			@Override
+			public boolean notifyTwentyFourHours()
+			{
+				return flag("notifyTwentyFourHours", true);
+			}
+
+			@Override
+			public boolean notifyOneHour()
+			{
+				return flag("notifyOneHour", true);
+			}
+
+			@Override
 			public boolean dynamicColors()
 			{
 				return flag("dynamicColors", true);
@@ -207,9 +244,20 @@ abstract class PluginTestHarness
 
 	private void startPlugin()
 	{
-		plugin = injector.getInstance(MembershipCountdownPlugin.class);
-		plugin.clock = clock;
+		plugin = newPluginObject();
 		plugin.startUp();
+	}
+
+	/** True while a settings change comes from the user (RuneLite: the Swing thread of the config panel). */
+	boolean userEditing;
+
+	/** A new plugin object as RuneLite creates it at client start, not yet started. */
+	MembershipCountdownPlugin newPluginObject()
+	{
+		MembershipCountdownPlugin p = injector.getInstance(MembershipCountdownPlugin.class);
+		p.clock = clock;
+		p.userEditThread = () -> userEditing;
+		return p;
 	}
 
 	/** RuneLite restart: a fresh plugin instance on the same stored settings. */
@@ -220,10 +268,79 @@ abstract class PluginTestHarness
 		plugin.scheduleRefresh();
 	}
 
+	/** False while the plugin is turned off: RuneLite then delivers no events or scheduled ticks to it. */
+	boolean pluginEnabled = true;
+
+	/** Turns the plugin off in the settings (RuneLite keeps the same plugin object). */
+	void disablePlugin()
+	{
+		plugin.shutDown();
+		pluginEnabled = false;
+	}
+
+	/** Turns the same plugin object back on, as RuneLite does. */
+	void enablePlugin()
+	{
+		pluginEnabled = true;
+		plugin.startUp();
+		plugin.scheduleRefresh();
+	}
+
+	/**
+	 * Simulated client restart with the plugin turned off: a new plugin object that is not started, and
+	 * the login screen. Only in-memory config is modelled (saved immediately), not RuneLite's disk saves.
+	 */
+	void restartClientWithPluginDisabled()
+	{
+		if (pluginEnabled)
+		{
+			plugin.shutDown();
+		}
+		plugin = newPluginObject();
+		pluginEnabled = false;
+		gameState = GameState.LOGIN_SCREEN;
+		widgetText = NATIVE;
+	}
+
+	/** RuneLite learns the character's profile key late and announces it. */
+	void profileKeyArrives(String profile)
+	{
+		String previous = rsProfile;
+		rsProfile = profile;
+		if (pluginEnabled)
+		{
+			plugin.onRuneScapeProfileChanged(new RuneScapeProfileChanged(previous, profile));
+		}
+	}
+
+	/**
+	 * When true, client-thread tasks wait in {@link #clientThreadQueue} until {@link #runClientThread()},
+	 * as they do in RuneLite when queued from another thread (e.g. RuneLite's executor during a profile
+	 * switch). By default they run at once, which matches calls made on the client thread itself.
+	 */
+	boolean deferClientThread;
+	final java.util.ArrayDeque<Runnable> clientThreadQueue = new java.util.ArrayDeque<>();
+
 	private Object run(Runnable task)
 	{
-		task.run();
+		if (deferClientThread)
+		{
+			clientThreadQueue.add(task);
+		}
+		else
+		{
+			task.run();
+		}
 		return null;
+	}
+
+	/** Runs the queued client-thread tasks in order (including any they queue). */
+	void runClientThread()
+	{
+		while (!clientThreadQueue.isEmpty())
+		{
+			clientThreadQueue.poll().run();
+		}
 	}
 
 	/** In-memory ConfigManager write that posts ConfigChanged synchronously, as RuneLite does. */
@@ -237,7 +354,10 @@ abstract class PluginTestHarness
 		event.setKey(key);
 		event.setOldValue(old);
 		event.setNewValue(value);
-		plugin.onConfigChanged(event);
+		if (pluginEnabled)
+		{
+			plugin.onConfigChanged(event);
+		}
 		return null;
 	}
 
@@ -262,7 +382,10 @@ abstract class PluginTestHarness
 	{
 		rsProfile = profile;
 		setGameState(GameState.LOGGED_IN);
-		plugin.scheduleRefresh();
+		if (pluginEnabled)
+		{
+			plugin.scheduleRefresh();
+		}
 	}
 
 	void logout()
@@ -277,18 +400,98 @@ abstract class PluginTestHarness
 		setGameState(GameState.LOGGED_IN);
 	}
 
-	private void setGameState(GameState state)
+	void setGameState(GameState state)
 	{
 		gameState = state;
+		if (!pluginEnabled)
+		{
+			return;
+		}
 		GameStateChanged event = new GameStateChanged();
 		event.setGameState(state);
 		plugin.onGameStateChanged(event);
+	}
+
+	/** One-second refresh ticks, as RuneLite's scheduler runs them in any game state. */
+	void refreshTicks(int seconds)
+	{
+		for (int i = 0; i < seconds; i++)
+		{
+			advance(Duration.ofSeconds(1));
+		}
+	}
+
+	/**
+	 * World hop as the real client does it (seen in a client log): HOPPING while the old world's value is
+	 * still readable, LOADING after the client cleared its variables to 0, LOGGED_IN, and the new world's
+	 * value a little later. Refresh ticks keep running throughout.
+	 */
+	void realisticHop(int hoppingSeconds, int loadingSeconds, int delaySeconds, int newDays)
+	{
+		setGameState(GameState.HOPPING);
+		refreshTicks(hoppingSeconds);
+		setGameState(GameState.LOADING);
+		serverSetsDays(0);
+		refreshTicks(loadingSeconds);
+		setGameState(GameState.LOGGED_IN);
+		refreshTicks(delaySeconds);
+		serverSetsDays(newDays);
+	}
+
+	/** Connection lost and back: the value may read 0 meanwhile; refresh ticks keep running. */
+	void connectionLostAndBack(int lostSeconds, int newDays)
+	{
+		setGameState(GameState.CONNECTION_LOST);
+		serverSetsDays(0);
+		refreshTicks(lostSeconds);
+		setGameState(GameState.LOGGED_IN);
+		refreshTicks(2);
+		serverSetsDays(newDays);
+	}
+
+	/**
+	 * RuneLite config profile switch ({@code ConfigManager.switchProfile}): from RuneLite's executor (not
+	 * the Swing thread), a ConfigChanged for every panel value that differs, then ProfileChanged.
+	 */
+	void switchRuneLiteProfile(Map<String, String> newPanelValues)
+	{
+		java.util.Set<String> keys = new java.util.HashSet<>(newPanelValues.keySet());
+		for (String k : config.keySet())
+		{
+			if (k.startsWith(G + "."))
+			{
+				keys.add(k.substring(G.length() + 1));
+			}
+		}
+		for (String key : keys)
+		{
+			String old = config.get(G + "." + key);
+			String value = newPanelValues.get(key);
+			if (!java.util.Objects.equals(old, value))
+			{
+				write(null, G, key, value);
+			}
+		}
+		if (pluginEnabled)
+		{
+			plugin.onProfileChanged(new net.runelite.client.events.ProfileChanged());
+		}
+	}
+
+	/** Another character's saved value changes (an rsprofile-scoped ConfigChanged). */
+	void otherCharacterValueChanges(String profile, String key, String value)
+	{
+		write(profile, G, key, value);
 	}
 
 	/** The server changes varp 1780 and the client posts VarbitChanged; then one refresh tick. */
 	void serverSetsDays(int days)
 	{
 		gameDays = days;
+		if (!pluginEnabled)
+		{
+			return;
+		}
 		VarbitChanged event = new VarbitChanged();
 		event.setVarpId(VarPlayerID.ACCOUNT_CREDIT);
 		plugin.onVarbitChanged(event);
@@ -299,13 +502,24 @@ abstract class PluginTestHarness
 	void advance(Duration duration)
 	{
 		clock.advance(duration);
-		plugin.scheduleRefresh();
+		if (pluginEnabled)
+		{
+			plugin.scheduleRefresh();
+		}
 	}
 
 	/** What the settings panel does when the user picks another value. */
 	void userSelects(String key, String value)
 	{
-		write(null, G, key, value);
+		userEditing = true;
+		try
+		{
+			write(null, G, key, value);
+		}
+		finally
+		{
+			userEditing = false;
+		}
 	}
 
 	boolean showsManualCountdown()

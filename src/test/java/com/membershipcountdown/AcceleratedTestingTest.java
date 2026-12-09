@@ -36,6 +36,8 @@ public class AcceleratedTestingTest extends PluginTestHarness
 
 	private AcceleratedRunner runner;
 	private Map<String, String> realBefore;
+	/** The real character's own display (V1.2.3: one real rollover already gives a countdown). */
+	private String realLine;
 
 	@Override
 	Clock baseClock()
@@ -51,7 +53,8 @@ public class AcceleratedTestingTest extends PluginTestHarness
 		saveFor(A, AccountMembershipStore.LAST_KNOWN_DAYS_KEY, "14");
 		gameDays = 14;
 		login(A);
-		assertEquals(NATIVE, widgetText);
+		realLine = widgetText;
+		assertTrue(realLine, realLine.startsWith("Membership: ~"));
 		realBefore = realData();
 		runner = new AcceleratedRunner(plugin, configManager, A);
 	}
@@ -90,12 +93,12 @@ public class AcceleratedTestingTest extends PluginTestHarness
 		System.out.println(report.format());
 		System.out.printf("Headless run of all scenarios: %.3f s%n", (System.nanoTime() - started) / 1e9);
 		assertTrue(report.format(), report.allPassed());
-		assertEquals(22, report.results.size());
+		assertEquals(40, report.results.size());
 		assertTrue("checks really ran: " + report.passed(), report.passed() > 150);
 		assertNothingLeaked();
 
 		plugin.exitTestMode();
-		assertEquals("real display back", NATIVE, widgetText);
+		assertEquals("real display back", realLine, widgetText);
 		assertEquals(REAL_SMART, savedFor(A, AccountMembershipStore.SMART_TRACKING_KEY));
 	}
 
@@ -202,7 +205,7 @@ public class AcceleratedTestingTest extends PluginTestHarness
 		assertFalse(runner.isRunning());
 		assertTrue(runner.getReport().format().contains("TEST MODE ended"));
 		assertNothingLeaked();
-		assertEquals(NATIVE, widgetText);
+		assertEquals(realLine, widgetText);
 	}
 
 	@Test
@@ -214,7 +217,7 @@ public class AcceleratedTestingTest extends PluginTestHarness
 		assertEquals("TEST MODE: <col=ff0000>None</col>", widgetText);
 		runner.stop("test");
 		plugin.exitTestMode();
-		assertEquals("real membership back at once", NATIVE, widgetText);
+		assertEquals("real membership back at once", realLine, widgetText);
 	}
 
 	@Test
@@ -258,5 +261,124 @@ public class AcceleratedTestingTest extends PluginTestHarness
 				out.add(root.toPath().relativize(f.toPath()).toString().replace('\\', '/'));
 			}
 		}
+	}
+
+	// ---- V1.2.3: checks follow the player's own settings, which runs only read ----
+
+	private TestReport run(java.util.List<AcceleratedScenario> scenarios)
+	{
+		AcceleratedRunner r = new AcceleratedRunner(plugin, configManager, A);
+		assertTrue(r.start(scenarios, AcceleratedSpeed.INSTANT));
+		r.runToCompletion();
+		return r.getReport();
+	}
+
+	/** The player's plugin settings (not per character). */
+	private Map<String, String> settings()
+	{
+		Map<String, String> copy = new HashMap<>();
+		config.forEach((k, v) ->
+		{
+			if (k.startsWith(G + "."))
+			{
+				copy.put(k, v);
+			}
+		});
+		return copy;
+	}
+
+	@Test
+	public void eachSettingOffStillPassesWithEveryCheckRun()
+	{
+		int checksWithDefaults = run(AcceleratedScenarios.all()).passed();
+		for (String key : AcceleratedRunner.SETTINGS_THAT_AFFECT_CHECKS)
+		{
+			config.put(G + "." + key, "false");
+			Map<String, String> before = settings();
+			TestReport report = run(AcceleratedScenarios.all());
+			String text = report.format();
+			assertTrue(key + " off:\n" + text, report.allPassed());
+			assertEquals(key + " off: the same checks ran, none skipped", checksWithDefaults, report.passed());
+			assertTrue(text, text.contains("Note: setting '" + key + "' is off"));
+			assertTrue(text, text.contains(key + "=off"));
+			assertEquals("settings only read", before, settings());
+			config.remove(G + "." + key);
+		}
+		assertNothingLeaked();
+	}
+
+	@Test
+	public void allSettingsOffAndDisplaySettingsChangedStillPass()
+	{
+		for (String key : AcceleratedRunner.SETTINGS_THAT_AFFECT_CHECKS)
+		{
+			config.put(G + "." + key, "false");
+		}
+		config.put(G + ".showSeconds", "false");
+		config.put(G + ".showSmartSeconds", "true");
+		config.put(G + ".dynamicColors", "false");
+		config.put(G + ".membershipLayout", MembershipLayout.TWO_LINES.name());
+		Map<String, String> before = settings();
+		TestReport report = run(AcceleratedScenarios.all());
+		assertTrue(report.format(), report.allPassed());
+		assertEquals(40, report.results.size());
+		assertEquals("settings only read", before, settings());
+		assertNothingLeaked();
+	}
+
+	@Test
+	public void manualConfirmedZeroFollowsValidationAndOutdatedNotification()
+	{
+		for (boolean validate : new boolean[]{true, false})
+		{
+			for (boolean notify : new boolean[]{true, false})
+			{
+				config.put(G + ".validateMembership", String.valueOf(validate));
+				config.put(G + ".notifyOutdated", String.valueOf(notify));
+				TestReport report = run(Collections.singletonList(AcceleratedScenarios.manualConfirmedZero()));
+				assertTrue("validate " + validate + ", notify " + notify + "\n" + report.format(), report.allPassed());
+				assertEquals("3 checks plus the real-data check", 4, report.passed());
+			}
+		}
+		assertNothingLeaked();
+	}
+
+	@Test
+	public void adaptedExpectationsMatchWhatThePluginReallyShows()
+	{
+		config.put(G + ".showEstimate", "false");
+		AcceleratedScenario s = AcceleratedScenario.builder("Estimate turned off")
+			.days(14)
+			.seed((store, profile, start) -> store.set(profile, AccountMembershipStore.SMART_TRACKING_KEY,
+				"1|0|15,14," + (start - 3600) + ",1,SESSION,1"))
+			.at(10, "the unadapted countdown expectation fails", c -> c.check("raw display", "a countdown", c.line()))
+			.at(11, "the adapted check expects the whole days actually shown", c -> c.countdown(14 * 86400 - 3610))
+			.at(12, "and still catches a wrong day count", c ->
+			{
+				c.serverDays(13); // the line still shows 14 until the next refresh
+				c.countdown(13 * 86400);
+			})
+			.build();
+		TestReport report = run(Collections.singletonList(s));
+		String text = report.format();
+		assertEquals(text, 2, report.failed());
+		assertTrue(text, text.contains("raw display | expected: a countdown | actual: TEST MODE: 14 days left"));
+		assertTrue(text, text.contains("countdown (setting 'showEstimate' off: whole days) | expected: TEST MODE: 13 days left"
+			+ " | actual: TEST MODE: 14 days left"));
+	}
+
+	@Test
+	public void reportShowsVersionRunTimeAndSettings() throws java.io.IOException
+	{
+		String gradle = new String(java.nio.file.Files.readAllBytes(new File("build.gradle").toPath()),
+			java.nio.charset.StandardCharsets.UTF_8);
+		assertTrue("report version matches build.gradle", gradle.contains("version = '" + TestReport.PLUGIN_VERSION + "'"));
+		config.put(G + ".notifyOutdated", "false");
+		String text = run(Collections.singletonList(AcceleratedScenarios.e())).format();
+		assertTrue(text, text.matches("(?s)Membership Countdown - Automated Test Report\nRun: \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d"
+			+ " \\(local time\\), plugin version 1\\.2\\.3\nScenarios: 1 \\(1 passed, 0 failed\\)\nSettings: showEstimate=on "
+			+ "validateMembership=on warningsEnabled=on notifyThreeDays=on notifyTwentyFourHours=on notifyExtension=on "
+			+ "notifyLikelyExpired=on notifyOutdated=off\nNote: setting 'notifyOutdated' is off.*"));
+		assertFalse("no character key in the report", text.contains(A));
 	}
 }

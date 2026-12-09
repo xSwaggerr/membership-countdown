@@ -82,7 +82,7 @@ public class TestModeSeamTest extends PluginTestHarness
 		enterTestMode();
 		assertEquals("TEST MODE: 14 days left", widgetText);
 		simulatedRollover(Duration.ofMinutes(3));
-		assertEquals("TEST MODE: 13 days left", widgetText);
+		assertEquals("one rollover: provisional countdown", "TEST MODE: ~13d 0h 0m", widgetText);
 		simulatedRollover(Duration.ofDays(1));
 		assertEquals("TEST MODE: ~12d 0h 0m", widgetText);
 		simClock.advance(Duration.ofHours(1));

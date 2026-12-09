@@ -27,6 +27,7 @@ public class TestModeAcceleratedControlsTest extends PluginTestHarness
 {
 	private static final String TM = MembershipCountdownTestModeConfig.GROUP;
 	private MembershipCountdownTestModePlugin testMode;
+	private com.google.inject.Injector testModeInjector;
 	private boolean accelerated = true;
 	private AcceleratedSpeed speed = AcceleratedSpeed.INSTANT;
 
@@ -72,11 +73,12 @@ public class TestModeAcceleratedControlsTest extends PluginTestHarness
 				return value == null ? "" : value;
 			}
 		};
-		testMode = injector.createChildInjector(binder ->
+		testModeInjector = injector.createChildInjector(binder ->
 		{
 			binder.bind(PluginManager.class).toInstance(pluginManager);
 			binder.bind(MembershipCountdownTestModeConfig.class).toInstance(testConfig);
-		}).getInstance(MembershipCountdownTestModePlugin.class);
+		});
+		testMode = testModeInjector.getInstance(MembershipCountdownTestModePlugin.class);
 		testMode.startUp();
 		assertTrue(plugin.isTestModeActive());
 	}
@@ -107,13 +109,13 @@ public class TestModeAcceleratedControlsTest extends PluginTestHarness
 	public void runAllProducesAPassingReportAndACleanSimulation()
 	{
 		press(MembershipCountdownTestModeConfig.RUN_ALL);
-		ticks(30); // instant: one scenario per tick
+		ticks(41); // instant: one scenario per tick
 		String report = lastReport();
 		assertNotNull(report);
 		assertTrue(report, report.contains("- Scenario G: PASS"));
 		assertTrue(report, report.contains("- Full membership lifecycle: PASS"));
 		assertTrue(report, report.contains("Failed checks: 0"));
-		verify(client).addChatMessage(any(), anyString(), contains("automated test finished - PASS: 22/22 scenarios"), any());
+		verify(client).addChatMessage(any(), anyString(), contains("automated test finished - PASS: 40/40 scenarios"), any());
 		verify(notifier, never()).notify(anyString());
 		assertTrue("manual TEST MODE continues", plugin.isTestModeActive());
 		assertEquals("TEST MODE: 14 days left", widgetText);
@@ -127,7 +129,9 @@ public class TestModeAcceleratedControlsTest extends PluginTestHarness
 	{
 		press(MembershipCountdownTestModeConfig.RUN_LIFECYCLE);
 		ticks(2);
-		assertTrue(lastReport(), lastReport().startsWith("Membership Countdown - Automated Test Report\n- Full membership lifecycle: PASS"));
+		assertTrue(lastReport(), lastReport().startsWith("Membership Countdown - Automated Test Report\n"));
+		assertTrue("the only scenario is the lifecycle", lastReport().contains("\nScenarios: 1 (1 passed, 0 failed)\n"));
+		assertTrue(lastReport(), lastReport().contains("\n- Full membership lifecycle: PASS"));
 		assertFalse(lastReport().contains("Scenario A"));
 	}
 
@@ -170,5 +174,114 @@ public class TestModeAcceleratedControlsTest extends PluginTestHarness
 		assertEquals(NATIVE, widgetText);
 		ticks(5); // nothing scheduled any more
 		assertFalse(plugin.isTestModeActive());
+	}
+
+	// ---- V1.2.3: the latest report is kept, whatever the settings panel saves ----
+
+	private static AcceleratedScenario failing()
+	{
+		return AcceleratedScenario.builder("Deliberately failing")
+			.days(14)
+			.at(10, "wrong day count expected", c -> c.line("99 days left"))
+			.build();
+	}
+
+	/** "Run all" with the given scenarios, to completion. */
+	private String runAll(AcceleratedScenario... scenarios)
+	{
+		testMode.allScenarios = () -> java.util.Arrays.asList(scenarios);
+		press(MembershipCountdownTestModeConfig.RUN_ALL);
+		ticks(scenarios.length + 1);
+		return lastReport();
+	}
+
+	/** The chat lines "Show last test report" writes. */
+	private String shownReport()
+	{
+		org.mockito.Mockito.clearInvocations(client);
+		press(MembershipCountdownTestModeConfig.SHOW_REPORT);
+		org.mockito.ArgumentCaptor<String> lines = org.mockito.ArgumentCaptor.forClass(String.class);
+		verify(client, atLeastOnce()).addChatMessage(any(), anyString(), lines.capture(), any());
+		return String.join("\n", lines.getAllValues());
+	}
+
+	/** RuneLite's settings panel saving the text it still shows (as it did before the field was hidden). */
+	private void staleSettingsPanelSaves(String text)
+	{
+		config.put(TM + "." + MembershipCountdownTestModeConfig.LAST_REPORT, text);
+		ConfigChanged event = new ConfigChanged();
+		event.setGroup(TM);
+		event.setKey(MembershipCountdownTestModeConfig.LAST_REPORT);
+		event.setNewValue(text);
+		testMode.onConfigChanged(event);
+	}
+
+	@Test
+	public void passingThenFailingThenPassingReportsAreEachShown()
+	{
+		runAll(AcceleratedScenarios.e());
+		assertTrue(shownReport(), shownReport().contains("Scenarios: 1 (1 passed, 0 failed)"));
+
+		String failed = runAll(AcceleratedScenarios.e(), failing());
+		assertTrue(failed, failed.contains("Scenarios: 2 (1 passed, 1 failed)"));
+		String shown = shownReport();
+		assertTrue(shown, shown.contains("Scenarios: 2 (1 passed, 1 failed)"));
+		assertTrue(shown, shown.contains("Deliberately failing: FAIL"));
+		assertTrue("failed check with expected and actual values: " + shown,
+			shown.contains("Deliberately failing | display | expected: TEST MODE: 99 days left | actual: TEST MODE: 14 days left"));
+		assertTrue(shown, shown.contains("Failed checks: 1"));
+
+		runAll(AcceleratedScenarios.e(), AcceleratedScenarios.f(), AcceleratedScenarios.g());
+		shown = shownReport();
+		assertTrue(shown, shown.contains("Scenarios: 3 (3 passed, 0 failed)"));
+		assertFalse(shown, shown.contains("Deliberately failing"));
+	}
+
+	@Test
+	public void twoConsecutiveRunsKeepOnlyTheLatest()
+	{
+		runAll(AcceleratedScenarios.e());
+		String second = runAll(AcceleratedScenarios.e(), AcceleratedScenarios.f());
+		assertTrue(second, second.contains("Scenarios: 2 (2 passed, 0 failed)"));
+		assertTrue(shownReport().contains("Scenarios: 2 (2 passed, 0 failed)"));
+	}
+
+	@Test
+	public void aStaleSettingsPanelSaveCannotReplaceTheLatestReport()
+	{
+		String old = runAll(AcceleratedScenarios.e());
+		String latest = runAll(failing());
+		staleSettingsPanelSaves(old);
+		assertEquals("saved copy restored", latest, lastReport());
+		String shown = shownReport();
+		assertTrue(shown, shown.contains("Deliberately failing: FAIL"));
+		assertFalse(shown, shown.contains("Scenarios: 1 (1 passed, 0 failed)"));
+	}
+
+	@Test
+	public void theReportIsNotAnEditableSettingsField() throws NoSuchMethodException
+	{
+		net.runelite.client.config.ConfigItem item = MembershipCountdownTestModeConfig.class.getMethod("lastReport")
+			.getAnnotation(net.runelite.client.config.ConfigItem.class);
+		assertTrue("hidden, so closing and reopening the settings panel never saves a stale copy", item.hidden());
+	}
+
+	@Test
+	public void afterARestartTheSavedLatestReportIsShown()
+	{
+		runAll(AcceleratedScenarios.e());
+		runAll(failing());
+		testMode.shutDown();
+		testMode = testModeInjector.getInstance(MembershipCountdownTestModePlugin.class); // new object, as at client start
+		testMode.startUp();
+		String shown = shownReport();
+		assertTrue(shown, shown.contains("Deliberately failing: FAIL"));
+		assertTrue(shown, shown.contains("expected: TEST MODE: 99 days left"));
+	}
+
+	@Test
+	public void noRunYetSaysSo()
+	{
+		assertTrue(shownReport().contains("no automated test has run yet"));
 	}
 }

@@ -261,7 +261,8 @@ public class PendingActivationTest extends PluginTestHarness
 		assertEquals(Confidence.LEARNING, savedSmart(A).confidence());
 		assertEquals(0, savedSmart(A).getObservations().size());
 		assertEquals("Membership: 14 days left", widgetText);
-		assertEquals("Membership Countdown</br>Smart Tracking - Learning</br>Live rollovers observed: 0", tooltip());
+		assertEquals("Membership Countdown</br>Smart Tracking - Learning</br>Live rollovers observed: 0"
+			+ "</br>Waiting for a live rollover.", tooltip());
 		verify(notifier, times(1)).notify("Membership renewed: the game reports 14 days.");
 	}
 

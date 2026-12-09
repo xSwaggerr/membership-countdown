@@ -60,8 +60,8 @@ public class SmartTrackingSimulationTest extends PluginTestHarness
 
 		advance(Duration.ofMinutes(5));
 		serverSetsDays(13);
-		assertEquals(Confidence.ROLLOVER_OBSERVED, savedSmart(A).confidence());
-		assertEquals("one observation: still whole days", "Membership: 13 days left", widgetText);
+		assertEquals(Confidence.PROVISIONAL, savedSmart(A).confidence());
+		assertEquals("V1.2.3: one observation already gives a provisional countdown", "Membership: ~13d 0h 0m", widgetText);
 
 		advance(DAY);
 		serverSetsDays(12);
@@ -144,7 +144,9 @@ public class SmartTrackingSimulationTest extends PluginTestHarness
 		advance(DAY.multipliedBy(3));
 		gameDays = 25; // 14 - 3 offline days + 14 from a Bond = 25: only +11 is visible
 		login(A);
-		verify(notifier).notify("Membership increased by at least 11 days.");
+		// V1.2.3: an increase seen only at login may be an extension or an offline renewal.
+		verify(notifier).notify("The game now reports 25 membership days, 11 days more than when this character"
+			+ " was last seen (extended or renewed while away).");
 	}
 
 	@Test

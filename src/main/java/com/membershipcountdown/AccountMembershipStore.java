@@ -35,10 +35,15 @@ class AccountMembershipStore
 	 * membership. The game only reports the new days after a relog; removed when they are checked.
 	 */
 	static final String PENDING_ACTIVATION_KEY = "pendingActivation";
+	/**
+	 * A copy of saved Smart Tracking data this version could not read (corrupt, or a newer format), kept
+	 * before anything is saved over it. One value per character; never replaced or deleted by the plugin.
+	 */
+	static final String SMART_TRACKING_UNREADABLE_KEY = "smartTrackingUnreadable";
 	/** Keys only the plugin writes; their change events need no reaction. */
 	static final Set<String> INTERNAL_KEYS = Set.of(EXPIRY_TIMESTAMP_KEY, LAST_KNOWN_DAYS_KEY, WARNING_STATE_KEY,
 		AUTO_WARNING_STATE_KEY, AUTO_PERIOD_KEY, SMART_TRACKING_KEY, EXPIRED_AT_KEY, INACTIVE_AT_KEY,
-		PENDING_ACTIVATION_KEY);
+		PENDING_ACTIVATION_KEY, SMART_TRACKING_UNREADABLE_KEY);
 
 	private final ConfigManager configManager;
 	/** Config group holding the data: the real one, or the separate TEST MODE group. */

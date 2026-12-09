@@ -47,7 +47,11 @@ public class MembershipCountdownTestModePlugin extends Plugin
 		MembershipCountdownTestModeConfig.ADVANCE_TEN_MINUTES, MembershipCountdownTestModeConfig.RELOG,
 		MembershipCountdownTestModeConfig.RUN_LIFECYCLE, MembershipCountdownTestModeConfig.RUN_ALL,
 		MembershipCountdownTestModeConfig.STOP_AUTOMATED, MembershipCountdownTestModeConfig.SHOW_REPORT};
-	private static final int MAX_REPORT_CHAT_LINES = 8;
+	private static final int MAX_REPORT_CHAT_LINES = 16;
+	/** The latest completed run's report; preferred over the saved copy, which only serves after a restart. */
+	private String latestReport;
+	/** What "Run all scenarios" runs; tests swap in a deliberately failing list. */
+	java.util.function.Supplier<List<AcceleratedScenario>> allScenarios = AcceleratedScenarios::all;
 	private static final Logger log = LoggerFactory.getLogger(MembershipCountdownTestModePlugin.class);
 
 	@Inject
@@ -125,6 +129,16 @@ public class MembershipCountdownTestModePlugin extends Plugin
 			return;
 		}
 		String key = event.getKey();
+		if (MembershipCountdownTestModeConfig.LAST_REPORT.equals(key))
+		{
+			if (latestReport != null && !latestReport.equals(event.getNewValue()))
+			{
+				// Something saved an older copy (e.g. a stale settings field): keep the latest report.
+				configManager.setConfiguration(MembershipCountdownTestModeConfig.GROUP,
+					MembershipCountdownTestModeConfig.LAST_REPORT, latestReport);
+			}
+			return;
+		}
 		if (MembershipCountdownTestModeConfig.ACCELERATED.equals(key) && !"true".equals(event.getNewValue()))
 		{
 			clientThread.invoke(() -> stopRunner("accelerated testing turned off"));
@@ -247,7 +261,7 @@ public class MembershipCountdownTestModePlugin extends Plugin
 				startRunner(target, Collections.singletonList(AcceleratedScenarios.lifecycle()));
 				return;
 			case MembershipCountdownTestModeConfig.RUN_ALL:
-				startRunner(target, AcceleratedScenarios.all());
+				startRunner(target, allScenarios.get());
 				return;
 			case MembershipCountdownTestModeConfig.RELOG:
 				target.simulateRelog();
@@ -374,6 +388,7 @@ public class MembershipCountdownTestModePlugin extends Plugin
 		TestReport report = runner.getReport();
 		runner = null;
 		String text = report.format();
+		latestReport = text;
 		configManager.setConfiguration(MembershipCountdownTestModeConfig.GROUP, MembershipCountdownTestModeConfig.LAST_REPORT, text);
 		log.info("[Membership Countdown TEST MODE] {}", text);
 		chat("automated test finished - " + report.summaryLine() + ". Press 'Show last test report' for details.");
@@ -391,7 +406,7 @@ public class MembershipCountdownTestModePlugin extends Plugin
 
 	private void showReport()
 	{
-		String text = config.lastReport();
+		String text = latestReport != null ? latestReport : config.lastReport();
 		if (text == null || text.isEmpty())
 		{
 			chat("no automated test has run yet.");
@@ -400,14 +415,15 @@ public class MembershipCountdownTestModePlugin extends Plugin
 		int shown = 0;
 		for (String line : text.split("\n"))
 		{
-			boolean wanted = line.startsWith("Membership Countdown") || line.contains(": FAIL") || line.startsWith("Run stopped")
-				|| line.startsWith("Passed checks") || line.startsWith("Failed checks") || line.startsWith("Execution time");
+			boolean wanted = line.startsWith("Membership Countdown") || line.startsWith("Run") || line.startsWith("Scenarios:")
+				|| line.contains(": FAIL") || line.startsWith("Passed checks") || line.startsWith("Failed checks")
+				|| line.startsWith("Execution time") || line.startsWith("Note: setting") || line.contains(" | expected: ");
 			if (wanted && shown++ < MAX_REPORT_CHAT_LINES)
 			{
 				chat(line.trim());
 			}
 		}
-		chat("full report: TEST MODE settings > Last test report (reopen the settings), or the client log.");
+		chat("full report: the client log (search for 'Automated Test Report').");
 	}
 
 	/** Applies a running scenario's day-count change once its simulated time has come. */

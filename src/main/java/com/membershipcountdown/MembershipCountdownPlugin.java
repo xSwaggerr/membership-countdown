@@ -9,11 +9,13 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.IntSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.inject.Inject;
+import javax.swing.SwingUtilities;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.ChatMessageType;
 import net.runelite.api.Client;
@@ -95,6 +97,12 @@ public class MembershipCountdownPlugin extends Plugin
 
 	/** Time source; the real UTC clock in the game, replaced by a controllable clock in tests. */
 	Clock clock = Clock.systemUTC();
+	/**
+	 * True while a settings change comes from the user. RuneLite's config panel changes values on the
+	 * Swing thread; profile switches (manual or automatic) post their changes from RuneLite's executor,
+	 * and this plugin's own panel mirroring runs on the client thread. Replaceable in tests.
+	 */
+	BooleanSupplier userEditThread = SwingUtilities::isEventDispatchThread;
 
 	// TEST MODE seam: developer-only simulation, driven by MembershipCountdownTestModePlugin in
 	// src/test (never in the release jar). While active, days come from the simulator instead of
@@ -150,6 +158,8 @@ public class MembershipCountdownPlugin extends Plugin
 	private String tooltipText;
 	/** The line last put in the Account tab, or null while the game's own text is shown. */
 	private String shownLine;
+	/** The character's saved Smart Tracking data could not be read on this load (a copy was kept). */
+	private boolean smartUnreadable;
 
 	@Provides
 	MembershipCountdownConfig provideConfig(ConfigManager configManager)
@@ -163,14 +173,26 @@ public class MembershipCountdownPlugin extends Plugin
 		membershipWidget.setDebugLog(this::debug);
 		clientThread.invoke(() ->
 		{
-			if (client.getGameState() == GameState.LOGGED_IN)
-			{
-				interrupted = false;
-				lastInterruption = "PLUGIN_START";
-				sessionStart = nowSeconds();
-			}
+			beginPluginSession();
 			loadActiveCharacter();
 		});
+	}
+
+	/**
+	 * Session state for a (re)started plugin. RuneLite reuses the plugin object when it is turned off and
+	 * on, and while off it sees no logouts, hops or logins, so nothing from before may be trusted: a
+	 * stale "uninterrupted, settled" session made the 0 days every login starts with look like a lapse
+	 * (fixed in V1.2.3). Logged in: a fresh, unsettled session. Otherwise: interrupted until the next login.
+	 */
+	private void beginPluginSession()
+	{
+		interrupted = client.getGameState() != GameState.LOGGED_IN;
+		lastInterruption = "PLUGIN_START";
+		sessionStart = nowSeconds();
+		currentDays = -1;
+		inactiveThisSession = false;
+		loginGainedDays = 0;
+		lastRedemptionMessageAt = 0;
 	}
 
 	@Override
@@ -427,6 +449,13 @@ public class MembershipCountdownPlugin extends Plugin
 		}
 		String key = event.getKey();
 		String value = event.getNewValue();
+		boolean userEdit = event.getProfile() == null && userEditThread.getAsBoolean();
+		if ((INPUT_KEYS.contains(key) || MembershipCountdownConfig.RESET_SMART_KEY.equals(key)) && !userEdit)
+		{
+			// A RuneLite profile switch, another character's saved value, or this plugin's own mirroring:
+			// never a change to the active character. ProfileChanged re-mirrors the character's values.
+			return;
+		}
 		if (INPUT_KEYS.contains(key))
 		{
 			String oldValue = event.getOldValue();
@@ -484,7 +513,9 @@ public class MembershipCountdownPlugin extends Plugin
 		boolean panelModeChanged = false;
 		if (testModeDays != null)
 		{
-			mode = TrackingMode.SMART; // TEST MODE seam: simulation always exercises Smart Tracking
+			// TEST MODE seam: Smart Tracking unless a scenario stored another mode in the simulated data.
+			String simulatedMode = store.get(activeProfileKey, MembershipCountdownConfig.TRACKING_MODE_KEY);
+			mode = simulatedMode == null ? TrackingMode.SMART : TrackingMode.resolve(simulatedMode, "", "");
 		}
 		else
 		{
@@ -493,7 +524,20 @@ public class MembershipCountdownPlugin extends Plugin
 			mode = TrackingMode.resolve(store.get(activeProfileKey, MembershipCountdownConfig.TRACKING_MODE_KEY), "", "");
 		}
 		lastKnownDays = parseInt(store.get(activeProfileKey, AccountMembershipStore.LAST_KNOWN_DAYS_KEY), -1);
-		smart = SmartTracker.parse(store.get(activeProfileKey, AccountMembershipStore.SMART_TRACKING_KEY));
+		String savedSmart = store.get(activeProfileKey, AccountMembershipStore.SMART_TRACKING_KEY);
+		smart = SmartTracker.parse(savedSmart);
+		smartUnreadable = smart.isUnreadable();
+		if (smartUnreadable)
+		{
+			// Never lose data this version cannot read (corrupt, or written by a newer version): keep one
+			// copy before anything is saved over it. An existing copy is never replaced.
+			if (store.get(activeProfileKey, AccountMembershipStore.SMART_TRACKING_UNREADABLE_KEY) == null)
+			{
+				store.set(activeProfileKey, AccountMembershipStore.SMART_TRACKING_UNREADABLE_KEY, savedSmart);
+			}
+			debug("Saved Smart Tracking data could not be read (" + savedSmart.length()
+				+ " characters); a copy was kept and learning starts again");
+		}
 		autoPeriodStart = parseLong(store.get(activeProfileKey, AccountMembershipStore.AUTO_PERIOD_KEY));
 		autoWarnings = WarningState.parse(store.get(activeProfileKey, AccountMembershipStore.AUTO_WARNING_STATE_KEY), autoPeriodStart);
 		expiredAt = parseLong(store.get(activeProfileKey, AccountMembershipStore.EXPIRED_AT_KEY));
@@ -678,15 +722,19 @@ public class MembershipCountdownPlugin extends Plugin
 	 */
 	private void onGameDays(int value)
 	{
-		if (activeProfileKey == null)
+		if (activeProfileKey == null || !gameDaysUsable())
 		{
+			// Hopping, loading after a hop, reconnecting or logged out: the client may still hold the old
+			// world's value or a cleared 0. Neither says anything about membership (fixed in V1.2.3).
 			return;
 		}
 		long now = nowSeconds();
 		if (value <= 0)
 		{
-			// 0 means no membership credit, or no data received yet: never a usable observation.
-			if (currentDays > 0)
+			// 0 means no membership credit, or no data received yet: never a usable observation. Only a
+			// drop seen in a settled session is the game ending membership, never one right after a
+			// login or hop, when the value may be stale or not yet sent.
+			if (currentDays > 0 && now - sessionStart >= SmartTracker.SETTLE_SECONDS)
 			{
 				debug("Membership days dropped to " + value + ": " + gameSnapshot());
 				// Seen live in this session (not the 0 every login starts with): the game ended membership.
@@ -697,19 +745,27 @@ public class MembershipCountdownPlugin extends Plugin
 		}
 		if (expiredAt > 0)
 		{
-			onNewPeriod(value, now);
-			return;
+			if (estimateStillFits(value, now))
+			{
+				// The marked end is contradicted by days that fit the running estimate: it was not real.
+				debug("Membership days " + value + " match the current estimate; expiry marker from "
+					+ Instant.ofEpochSecond(expiredAt) + " withdrawn, tracking data kept");
+				expiredAt = 0;
+				store.set(activeProfileKey, AccountMembershipStore.EXPIRED_AT_KEY, null);
+			}
+			else
+			{
+				onNewPeriod(value, now);
+				return;
+			}
 		}
 		if (pendingAt > 0 || inactiveAt > 0 || inactiveThisSession)
 		{
-			if (pendingAt == 0 && smart.confidence() == SmartTracker.Confidence.ESTIMATED
-				&& smart.estimateRemainingSeconds(value, now) > 0)
+			if (estimateStillFits(value, now))
 			{
 				// Fits the old period's estimate: the "no membership" was a data delay, not a lapse.
 				debug("Membership days " + value + " match the current estimate; not a new membership period");
-				inactiveAt = 0;
-				inactiveThisSession = false;
-				store.set(activeProfileKey, AccountMembershipStore.INACTIVE_AT_KEY, null);
+				clearInactive();
 			}
 			else
 			{
@@ -766,6 +822,29 @@ public class MembershipCountdownPlugin extends Plugin
 		}
 	}
 
+	/** Membership days are only trusted while logged in, in a session not interrupted by a hop or reconnect. */
+	private boolean gameDaysUsable()
+	{
+		return !interrupted && client.getGameState() == GameState.LOGGED_IN;
+	}
+
+	/**
+	 * These days continue the period the saved data describes (no pending redemption): its estimate, or
+	 * for Insufficient data its latest rollover, still fits them. Then a 0 before them was missing data,
+	 * not an end of membership, and nothing is reset. Learning data has no timeline to check.
+	 */
+	private boolean estimateStillFits(int value, long now)
+	{
+		return pendingAt == 0 && smart.timelineFits(value, now);
+	}
+
+	private void clearInactive()
+	{
+		inactiveAt = 0;
+		inactiveThisSession = false;
+		store.set(activeProfileKey, AccountMembershipStore.INACTIVE_AT_KEY, null);
+	}
+
 	/**
 	 * Safety net, run once per refresh: picks up varp 1780 even if no VarbitChanged event reached
 	 * the plugin for it. In V1.1.0 the value arrived after the character was loaded without the
@@ -792,9 +871,13 @@ public class MembershipCountdownPlugin extends Plugin
 
 		if (config.warningsEnabled() && config.notifyExtension())
 		{
-			// Offline days may hide part of the increase, so only a minimum is known then.
-			String message = "Membership increased by " + (continuous ? "" : "at least ") + increase
-				+ (increase == 1 ? " day." : " days.");
+			// Seen live it is an extension. Otherwise offline days may hide part of the increase, and the
+			// membership may have ended and been renewed meanwhile: say only what the game's days show.
+			String message = continuous
+				? "Membership increased by " + increase + (increase == 1 ? " day." : " days.")
+				: "The game now reports " + value + " membership days, " + increase
+				+ (increase == 1 ? " day" : " days") + " more than when this character was last seen"
+				+ " (extended or renewed while away).";
 			if (mode == TrackingMode.MANUAL)
 			{
 				message += " Your saved expiration information may need updating.";
@@ -935,7 +1018,8 @@ public class MembershipCountdownPlugin extends Plugin
 			if (smart.checkProvisional(days, now))
 			{
 				saveSmart();
-				debug("The game's " + days + " day(s) do not fit the provisional estimate; it was dropped");
+				debug("Provisional estimate dropped (" + smart.getInvalidation().reason + "); the game reports "
+					+ days + " day(s)");
 			}
 			else if (smart.checkContradiction(unchangedSince, now))
 			{
@@ -1053,7 +1137,8 @@ public class MembershipCountdownPlugin extends Plugin
 		}
 
 		long remaining = Math.max(0, expiry.getEpochSecond() - now);
-		int gameDays = currentDays > 0 ? currentDays : -1;
+		// 0 only counts once a settled, uninterrupted session confirmed it; never the 0 of a login or hop.
+		int gameDays = currentDays > 0 ? currentDays : inactiveThisSession && !interrupted ? 0 : -1;
 		MembershipValidator.Result validation = config.validateMembership()
 			? MembershipValidator.validate(remaining, gameDays)
 			: MembershipValidator.Result.UNAVAILABLE;
@@ -1111,12 +1196,15 @@ public class MembershipCountdownPlugin extends Plugin
 		text.append(newStatus.label);
 		if (newStatus == TrackingStatus.SMART_PROVISIONAL)
 		{
-			text.append(smart.acceptedCount() == 0 ? "</br>Estimated from membership activation."
-				: "</br>Estimated from membership activation, re-anchored to a live rollover.");
+			text.append("</br>").append(provisionalSource());
 		}
 		if (mode == TrackingMode.SMART)
 		{
 			text.append("</br>Live rollovers observed: ").append(smart.acceptedCount());
+			if (smartUnreadable)
+			{
+				text.append("</br>Saved data could not be read; a copy was kept.");
+			}
 		}
 		if (newStatus == TrackingStatus.SMART_ESTIMATED)
 		{
@@ -1126,7 +1214,34 @@ public class MembershipCountdownPlugin extends Plugin
 		{
 			text.append("</br>~ = provisional estimate, not a confirmed expiration");
 		}
+		else if (newStatus == TrackingStatus.SMART_LEARNING || newStatus == TrackingStatus.SMART_INSUFFICIENT_DATA)
+		{
+			SmartTracker.Invalidation dropped = smart.getInvalidation();
+			if (dropped != null)
+			{
+				text.append("</br>Previous estimate dropped: ").append(dropped.reason).append('.');
+			}
+			if (newStatus == TrackingStatus.SMART_LEARNING || dropped != null)
+			{
+				text.append("</br>Waiting for a live rollover.");
+			}
+		}
 		tooltipText = text.toString();
+	}
+
+	/** Which data a provisional estimate comes from, for the tooltip. */
+	private String provisionalSource()
+	{
+		if (smart.acceptedCount() == 0)
+		{
+			return "Estimated from membership activation.";
+		}
+		if (smart.reanchoredAfterConflict())
+		{
+			return "Re-anchored to the latest rollover (an earlier one was at a different time).";
+		}
+		return smart.getActivationEpoch() > 0 ? "Estimated from membership activation, re-anchored to a live rollover."
+			: "Estimated from first rollover.";
 	}
 
 	private Set<WarningState.Warning> enabledWarnings()
@@ -1301,7 +1416,9 @@ public class MembershipCountdownPlugin extends Plugin
 		}
 		clock = simulatedClock;
 		testModeDays = simulatedDays;
-		startFreshSession("TEST_MODE_START");
+		// The same session start as startUp(), so simulated restarts exercise the real start-up code.
+		beginPluginSession();
+		loadActiveCharacter();
 		return true;
 	}
 
@@ -1342,6 +1459,30 @@ public class MembershipCountdownPlugin extends Plugin
 		}
 	}
 
+	/**
+	 * Simulated plugin turn-off (same plugin object) without leaving TEST MODE: the runtime reset of
+	 * {@link #shutDown()}. The caller stops refreshing until {@link #simulatePluginOn()}.
+	 */
+	void simulatePluginOff()
+	{
+		if (testModeDays != null)
+		{
+			restoreLine();
+			membershipWidget.reset();
+			clearRuntimeState();
+		}
+	}
+
+	/** Simulated turn-on of the same plugin object while logged in: the session start of {@link #startUp()}. */
+	void simulatePluginOn()
+	{
+		if (testModeDays != null)
+		{
+			beginPluginSession();
+			loadActiveCharacter();
+		}
+	}
+
 	/** Simulated logout and login on the same character: a new, unsettled session. */
 	void simulateRelog()
 	{
@@ -1362,6 +1503,10 @@ public class MembershipCountdownPlugin extends Plugin
 		for (String key : AccountMembershipStore.INTERNAL_KEYS)
 		{
 			store.set(activeProfileKey, key, null);
+		}
+		for (String key : INPUT_KEYS)
+		{
+			store.set(activeProfileKey, key, null); // simulated mode and manual inputs, if a scenario set them
 		}
 		startFreshSession("TEST_MODE_START");
 	}
@@ -1421,6 +1566,7 @@ public class MembershipCountdownPlugin extends Plugin
 		pendingDays = 0;
 		lastRedemptionMessageAt = 0;
 		autoWarnings = null;
+		smartUnreadable = false;
 		setStatus(null);
 	}
 

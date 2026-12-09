@@ -91,6 +91,7 @@ public class TrackingModeSwitchingTest extends PluginTestHarness
 		saveFor(A, MembershipCountdownConfig.TRACKING_MODE_KEY, "AUTOMATIC");
 		gameDays = 3;
 		login(A);
+		advance(java.time.Duration.ofSeconds(121)); // V1.2.3: only a settled session confirms an end
 		serverSetsDays(0); // seen while logged in: the game ended membership
 		assertEquals("Membership: <col=ff0000>Expired</col>", widgetText);
 		assertTrue(savedFor(A, AccountMembershipStore.EXPIRED_AT_KEY) != null);
