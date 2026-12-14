@@ -1,17 +1,24 @@
 package com.membershipcountdown;
 
 import com.google.inject.Provides;
+import java.awt.EventQueue;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.IntSupplier;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.inject.Inject;
@@ -44,6 +51,7 @@ import net.runelite.client.plugins.PluginDescriptor;
 import net.runelite.client.task.Schedule;
 import net.runelite.client.ui.overlay.tooltip.Tooltip;
 import net.runelite.client.ui.overlay.tooltip.TooltipManager;
+import net.runelite.client.util.LinkBrowser;
 import net.runelite.client.util.Text;
 
 @Slf4j
@@ -60,6 +68,13 @@ public class MembershipCountdownPlugin extends Plugin
 		MembershipCountdownConfig.EXPIRY_TIME_KEY,
 		MembershipCountdownConfig.TIME_ZONE_KEY);
 	private static final String CHAT_PREFIX = "Membership Countdown: ";
+	/** Fixed project pages, opened only when the user ticks an Information action. */
+	static final String GITHUB_URL = "https://github.com/xSwaggerr/membership-countdown";
+	static final String ISSUES_URL = GITHUB_URL + "/issues";
+	/** Information actions: momentary tick boxes that open a page and untick themselves. */
+	private static final List<String> LINK_KEYS = Arrays.asList(
+		MembershipCountdownConfig.OPEN_GITHUB_KEY,
+		MembershipCountdownConfig.REPORT_BUG_KEY);
 	/** After login, how long missing game days count as "waiting" rather than "no membership". */
 	private static final long WAITING_SECONDS = 60;
 	/** The game's message right after a Bond is redeemed; its days only appear after a relog. */
@@ -93,7 +108,8 @@ public class MembershipCountdownPlugin extends Plugin
 	private MembershipWidget membershipWidget;
 
 	@Inject
-	private AccountMembershipStore store;
+	/** Real or TEST MODE data; replaced on the client thread, read on the Swing thread to bind queued actions. */
+	private volatile AccountMembershipStore store;
 
 	/** Time source; the real UTC clock in the game, replaced by a controllable clock in tests. */
 	Clock clock = Clock.systemUTC();
@@ -103,6 +119,33 @@ public class MembershipCountdownPlugin extends Plugin
 	 * and this plugin's own panel mirroring runs on the client thread. Replaceable in tests.
 	 */
 	BooleanSupplier userEditThread = SwingUtilities::isEventDispatchThread;
+	/**
+	 * The Swing event being dispatched. RuneLite's general Reset button writes every default and then calls
+	 * {@link #resetConfiguration()} within one dispatch, so the panel edits it caused share that event.
+	 * Replaceable in tests.
+	 */
+	Supplier<Object> swingDispatch = EventQueue::getCurrentEvent;
+	/**
+	 * Runs a task on the Swing thread after the current Swing event. Panel edits of per-character fields wait for
+	 * it, so RuneLite's general Reset can withdraw the edits it caused before any of them runs. Replaceable in tests.
+	 */
+	Consumer<Runnable> swingLater = SwingUtilities::invokeLater;
+	/** Opens a page in the user's browser through RuneLite's supported API. Replaceable in tests. */
+	Consumer<String> linkBrowser = LinkBrowser::browse;
+	/** An installed-version check is due at the next real character load (client thread only). */
+	private boolean versionCheckPending;
+	/** The active settings profile's version record before this plugin start, or null if none (client thread only). */
+	private String versionBefore;
+	/** A real character load has decided the installed-version check in this plugin start (client thread only). */
+	private boolean versionDecided;
+	/** The Swing event and action of the last Information action, so one click never opens two pages. */
+	private Object lastLinkDispatch;
+	private String lastLinkKey;
+	/** Edits of the per-character panel fields made during the Swing dispatch {@link #panelEditDispatch}. */
+	private final List<PanelEdit> panelEdits = new ArrayList<>();
+	private Object panelEditDispatch;
+	/** True while {@link #resetConfiguration()} puts panel fields back, to ignore its own events. Swing thread only. */
+	private boolean restoringPanel;
 
 	// TEST MODE seam: developer-only simulation, driven by MembershipCountdownTestModePlugin in
 	// src/test (never in the release jar). While active, days come from the simulator instead of
@@ -127,10 +170,17 @@ public class MembershipCountdownPlugin extends Plugin
 	private boolean revertingPanelEdit;
 
 	// Runtime state for the active character. Only touched on the client thread.
-	/** RuneScape profile key of the logged-in character, or null when none is identified. */
-	private String activeProfileKey;
+	/**
+	 * RuneScape profile key of the logged-in character, or null when none is identified. Written on the client
+	 * thread only; also read on the Swing thread to bind "Reset learned observations" to its character.
+	 */
+	private volatile String activeProfileKey;
 	private TrackingMode mode = TrackingMode.AUTOMATIC;
 	private Instant expiry;
+	/** The time zone of the entered Manual expiration, for the tooltip; null without a valid expiration. */
+	private ZoneId manualZone;
+	/** Why the Manual expiration cannot be used, or null when it is valid or not entered at all. */
+	private ExpirationParser.Problem manualProblem;
 	private WarningState manualWarnings;
 	private int lastKnownDays = -1;
 	/** Game days seen during the current uninterrupted session, or -1. */
@@ -151,11 +201,20 @@ public class MembershipCountdownPlugin extends Plugin
 	private long lastRedemptionMessageAt;
 	/** Days named by the game's login message in this session, or 0. */
 	private int loginGainedDays;
-	/** A per-character setting edited with no character logged in was undone; explained at the next login. */
-	private boolean rejectedPanelEdit;
+	/** Per-character setting edits made with no character logged in that were undone; explained at the next login. */
+	private int rejectedPanelEdits;
 	private WarningState autoWarnings;
 	private TrackingStatus status;
 	private String tooltipText;
+	/** The Smart estimate the Account tab shows in this refresh (epoch seconds), or -1 when it shows none. */
+	private long shownEstimate = -1;
+	/** The user's time zone for tooltip times (a seam for tests). */
+	Supplier<ZoneId> localZone = ZoneId::systemDefault;
+	private final CachedTime estimateTime = new CachedTime("d MMM yyyy, HH:mm", true);
+	private final CachedTime dayChangeTime = new CachedTime("d MMM yyyy, HH:mm", true);
+	private final CachedTime dayChangeClock = new CachedTime("HH:mm", true);
+	private final CachedTime manualTime = new CachedTime("d MMM yyyy, HH:mm:ss", false);
+	private final CachedTime manualLocalTime = new CachedTime("d MMM yyyy, HH:mm:ss", true);
 	/** The line last put in the Account tab, or null while the game's own text is shown. */
 	private String shownLine;
 	/** The character's saved Smart Tracking data could not be read on this load (a copy was kept). */
@@ -171,8 +230,11 @@ public class MembershipCountdownPlugin extends Plugin
 	protected void startUp()
 	{
 		membershipWidget.setDebugLog(this::debug);
+		clearLinkActions();
 		clientThread.invoke(() ->
 		{
+			versionDecided = false;
+			readInstalledVersion();
 			beginPluginSession();
 			loadActiveCharacter();
 		});
@@ -217,7 +279,19 @@ public class MembershipCountdownPlugin extends Plugin
 	public void onProfileChanged(ProfileChanged event)
 	{
 		// A RuneLite config profile switch replaces the panel fields; re-mirror the active character.
-		clientThread.invoke(this::loadActiveCharacter);
+		clearLinkActions();
+		clientThread.invoke(() ->
+		{
+			if (versionDecided)
+			{
+				recordInstalledVersion(); // already handled this session: never announce it again in this profile
+			}
+			else
+			{
+				readInstalledVersion(); // not decided yet: the newly active profile's record decides it
+			}
+			loadActiveCharacter();
+		});
 	}
 
 	@Subscribe
@@ -447,10 +521,15 @@ public class MembershipCountdownPlugin extends Plugin
 		{
 			return;
 		}
+		if (restoringPanel)
+		{
+			return; // resetConfiguration() putting the character's values back into the panel
+		}
 		String key = event.getKey();
 		String value = event.getNewValue();
 		boolean userEdit = event.getProfile() == null && userEditThread.getAsBoolean();
-		if ((INPUT_KEYS.contains(key) || MembershipCountdownConfig.RESET_SMART_KEY.equals(key)) && !userEdit)
+		if ((INPUT_KEYS.contains(key) || MembershipCountdownConfig.RESET_SMART_KEY.equals(key) || LINK_KEYS.contains(key))
+			&& !userEdit)
 		{
 			// A RuneLite profile switch, another character's saved value, or this plugin's own mirroring:
 			// never a change to the active character. ProfileChanged re-mirrors the character's values.
@@ -458,20 +537,125 @@ public class MembershipCountdownPlugin extends Plugin
 		}
 		if (INPUT_KEYS.contains(key))
 		{
-			String oldValue = event.getOldValue();
-			clientThread.invoke(() -> onInputEdited(key, value, oldValue));
+			PanelEdit edit = recordPanelEdit(key, value, event.getOldValue());
+			// After this Swing event: a general Reset calls resetConfiguration() within it and withdraws its edits
+			// before any of them can run, so they never briefly change the character's mode.
+			swingLater.accept(() -> clientThread.invoke(() -> onInputEdited(edit)));
 		}
 		else if (MembershipCountdownConfig.RESET_SMART_KEY.equals(key))
 		{
 			if ("true".equals(value))
 			{
-				clientThread.invoke(this::resetSmartTracking);
+				// Bound now: the reset is meant for the character, and the real or TEST MODE data, that the user saw
+				// when confirming it.
+				String target = activeProfileKey;
+				AccountMembershipStore targetStore = store;
+				clientThread.invoke(() -> resetSmartTracking(target, targetStore));
 			}
 		}
-		else if (!AccountMembershipStore.INTERNAL_KEYS.contains(key))
+		else if (LINK_KEYS.contains(key))
+		{
+			if ("true".equals(value))
+			{
+				onLinkAction(key);
+			}
+		}
+		else if (!AccountMembershipStore.INTERNAL_KEYS.contains(key)
+			&& !MembershipCountdownConfig.INSTALLED_VERSION_KEY.equals(key))
 		{
 			clientThread.invoke(this::refresh);
 		}
+	}
+
+	/** A stale tick (e.g. saved by an older session or another settings profile) must never act later. */
+	private void clearLinkActions()
+	{
+		for (String key : LINK_KEYS)
+		{
+			configManager.unsetConfiguration(MembershipCountdownConfig.GROUP, key);
+		}
+	}
+
+	/**
+	 * Swing thread: the user ticked an Information action. After this Swing event the tick is removed and the fixed
+	 * page opens; "Report a bug" first shows a diagnostic summary in chat. Nothing is sent anywhere.
+	 */
+	private void onLinkAction(String key)
+	{
+		Object dispatch = swingDispatch.get();
+		if (dispatch != null && dispatch == lastLinkDispatch && key.equals(lastLinkKey))
+		{
+			return; // the same click reported twice
+		}
+		lastLinkDispatch = dispatch;
+		lastLinkKey = key;
+		boolean report = MembershipCountdownConfig.REPORT_BUG_KEY.equals(key);
+		swingLater.accept(() ->
+		{
+			configManager.unsetConfiguration(MembershipCountdownConfig.GROUP, key);
+			if (report)
+			{
+				clientThread.invoke(this::postDiagnosticSummary);
+			}
+			linkBrowser.accept(report ? ISSUES_URL : GITHUB_URL);
+		});
+	}
+
+	/** Client thread: shows the diagnostic summary in chat; while logged out there is no chat, so nothing is shown. */
+	private void postDiagnosticSummary()
+	{
+		if (client.getGameState() != GameState.LOGGED_IN && testModeSink == null)
+		{
+			debug("Bug report page opened while logged out: no diagnostic summary shown");
+			return;
+		}
+		for (String line : diagnosticSummary())
+		{
+			chatLine(line);
+		}
+	}
+
+	/**
+	 * Privacy-safe state for a bug report: version, mode, status and counts only. Never names, profile keys, times,
+	 * dates or saved data. Read-only. One short chat line each, never containing '|': the game's chat box hides a
+	 * game message's text up to its first '|' (seen in the real client).
+	 */
+	List<String> diagnosticSummary()
+	{
+		List<String> lines = new ArrayList<>();
+		lines.add("Membership Countdown - Diagnostic Summary");
+		lines.add("Plugin version: " + MembershipCountdownConfig.VERSION);
+		lines.add(testModeDays != null ? "TEST MODE: On (simulated data)" : "TEST MODE: Off");
+		if (activeProfileKey == null)
+		{
+			lines.add("Tracking mode: unavailable (not logged in)");
+		}
+		else
+		{
+			lines.add("Tracking mode: " + mode);
+			lines.add("Tracking status: " + statusWithoutMode());
+			if (mode == TrackingMode.SMART)
+			{
+				lines.add("Live rollovers observed: " + smart.acceptedCount());
+				if (smartUnreadable)
+				{
+					lines.add("Saved Smart data: unreadable");
+				}
+			}
+		}
+		lines.add("Nothing was sent automatically.");
+		return lines;
+	}
+
+	/** The status label without the mode name it starts with ("Smart Tracking - Estimated" is "Estimated"). */
+	private String statusWithoutMode()
+	{
+		if (status == null)
+		{
+			return "unavailable";
+		}
+		String modePrefix = mode + " - ";
+		return status.label.startsWith(modePrefix) ? status.label.substring(modePrefix.length()) : status.label;
 	}
 
 	@Schedule(period = 1, unit = ChronoUnit.SECONDS)
@@ -509,6 +693,8 @@ public class MembershipCountdownPlugin extends Plugin
 			return;
 		}
 
+		// Only this plugin writes these, so they show it ran before for this character (not just default settings).
+		boolean hadSavedData = testModeDays == null && hasSavedTrackingData(activeProfileKey);
 		boolean migratedToManual = false;
 		boolean panelModeChanged = false;
 		if (testModeDays != null)
@@ -549,12 +735,10 @@ public class MembershipCountdownPlugin extends Plugin
 			+ smart.getObservations().size() + " observations), saved manual expiration valid=" + manual.isValid());
 
 		// The settings panel never redraws by itself, so say which mode is really active.
-		if (rejectedPanelEdit && testModeDays == null)
+		if (rejectedPanelEdits > 0 && testModeDays == null)
 		{
-			rejectedPanelEdit = false;
-			chat("A setting change made while logged out was not saved: Tracking mode and Manual expiration are "
-				+ "saved per character, so change them while logged in. This character uses the " + mode
-				+ " tracking mode. Close and reopen the plugin settings to see its values.");
+			rejectedPanelEdits = 0;
+			explainRejectedEdit();
 		}
 		else if (migratedToManual)
 		{
@@ -566,8 +750,137 @@ public class MembershipCountdownPlugin extends Plugin
 			chat("This character uses the " + mode + " tracking mode. "
 				+ "If the plugin settings are open, close and reopen them to see it.");
 		}
+		if (testModeDays == null)
+		{
+			checkInstalledVersion(hadSavedData);
+		}
 		onGameDays(readGameDays());
 		refresh();
+	}
+
+	private boolean hasSavedTrackingData(String profile)
+	{
+		return store.get(profile, AccountMembershipStore.LAST_KNOWN_DAYS_KEY) != null
+			|| store.get(profile, AccountMembershipStore.SMART_TRACKING_KEY) != null
+			|| store.get(profile, AccountMembershipStore.AUTO_PERIOD_KEY) != null
+			|| store.get(profile, MembershipCountdownConfig.TRACKING_MODE_KEY) != null;
+	}
+
+	/**
+	 * Client thread, at a real (not TEST MODE) character load while logged in, so chat is available. One outcome per
+	 * check, then the installed version is recorded: an update notice, the welcome for a new installation (no
+	 * version record and no saved data for this character), or nothing. With notifications off it is recorded
+	 * silently and never shown later.
+	 */
+	private void checkInstalledVersion(boolean existingInstallation)
+	{
+		if (client.getGameState() != GameState.LOGGED_IN)
+		{
+			return;
+		}
+		versionDecided = true;
+		if (!versionCheckPending)
+		{
+			return;
+		}
+		String notice = updateNotice(versionBefore, existingInstallation);
+		boolean newInstallation = versionBefore == null && !existingInstallation;
+		versionCheckPending = false;
+		if (notice != null && config.warningsEnabled() && config.notifyPluginUpdate())
+		{
+			chat(notice);
+		}
+		else if (newInstallation && config.warningsEnabled())
+		{
+			for (String line : welcomeLines())
+			{
+				chatLine(line);
+			}
+		}
+		recordInstalledVersion();
+		debug("Installed version recorded: " + MembershipCountdownConfig.VERSION
+			+ (notice != null ? " (update)" : newInstallation ? " (new installation)" : ""));
+	}
+
+	/** First-time guidance: one short chat message per line, never containing '|' (the game hides text before it). */
+	static List<String> welcomeLines()
+	{
+		return Arrays.asList(
+			"Membership Countdown - Welcome!",
+			"Automatic: shows the game's membership days.",
+			"Smart Tracking: learns an estimated expiration (~, not exact).",
+			"Manual: counts down to the date and time you enter.",
+			"Choose a tracking mode in the plugin settings.",
+			"Hover over the membership line in the Account tab for details.");
+	}
+
+	/** Client thread: the active settings profile's version record, and whether a check is due for it. */
+	private void readInstalledVersion()
+	{
+		versionBefore = configManager.getConfiguration(MembershipCountdownConfig.GROUP,
+			MembershipCountdownConfig.INSTALLED_VERSION_KEY);
+		versionCheckPending = !MembershipCountdownConfig.VERSION.equals(versionBefore);
+	}
+
+	private void recordInstalledVersion()
+	{
+		if (!MembershipCountdownConfig.VERSION.equals(configManager.getConfiguration(MembershipCountdownConfig.GROUP,
+			MembershipCountdownConfig.INSTALLED_VERSION_KEY)))
+		{
+			configManager.setConfiguration(MembershipCountdownConfig.GROUP, MembershipCountdownConfig.INSTALLED_VERSION_KEY,
+				MembershipCountdownConfig.VERSION);
+		}
+	}
+
+	/**
+	 * The update message for a recorded version (null when none was recorded), or null for no message: the same or
+	 * a newer recorded version, an unreadable one, or no record on what looks like a new installation.
+	 */
+	static String updateNotice(String storedVersion, boolean existingInstallation)
+	{
+		String current = MembershipCountdownConfig.VERSION;
+		if (storedVersion == null)
+		{
+			// 1.2.3 and earlier stored no version: say only what is known.
+			return existingInstallation ? "Updated to v" + current + "! Check GitHub for what's new." : null;
+		}
+		int[] previous = parseVersion(storedVersion);
+		if (previous == null || compareVersions(previous, parseVersion(current)) >= 0)
+		{
+			return null;
+		}
+		return "Updated from v" + storedVersion + " to v" + current + "! Check GitHub for what's new.";
+	}
+
+	/** "1.10.0" as {1, 10, 0}; null unless it is 1 to 4 dot-separated numbers. */
+	static int[] parseVersion(String version)
+	{
+		if (version == null || !version.matches("\\d{1,6}(\\.\\d{1,6}){0,3}"))
+		{
+			return null;
+		}
+		String[] parts = version.split("\\.");
+		int[] numbers = new int[parts.length];
+		for (int i = 0; i < parts.length; i++)
+		{
+			numbers[i] = Integer.parseInt(parts[i]);
+		}
+		return numbers;
+	}
+
+	/** Numeric comparison part by part, missing parts counting as 0 (1.9.0 < 1.10.0, 1.3 == 1.3.0). */
+	static int compareVersions(int[] a, int[] b)
+	{
+		for (int i = 0; i < Math.max(a.length, b.length); i++)
+		{
+			int x = i < a.length ? a[i] : 0;
+			int y = i < b.length ? b[i] : 0;
+			if (x != y)
+			{
+				return Integer.compare(x, y);
+			}
+		}
+		return 0;
 	}
 
 	/**
@@ -605,59 +918,170 @@ public class MembershipCountdownPlugin extends Plugin
 			store.getInput(activeProfileKey, MembershipCountdownConfig.TIME_ZONE_KEY));
 
 		Instant parsed = result.getExpiry();
+		manualProblem = result.getProblem();
 		store.set(activeProfileKey, AccountMembershipStore.EXPIRY_TIMESTAMP_KEY,
 			parsed == null ? null : Long.toString(parsed.getEpochSecond()));
 		if (mode == TrackingMode.MANUAL && parsed != null)
 		{
+			String zone = store.getInput(activeProfileKey, MembershipCountdownConfig.TIME_ZONE_KEY);
+			zone = zone == null ? "" : zone.trim();
+			// Already validated by the parse above.
+			manualZone = ZoneId.of(zone.isEmpty() ? MembershipCountdownConfig.DEFAULT_TIME_ZONE : zone);
 			expiry = parsed;
 			manualWarnings = WarningState.parse(store.get(activeProfileKey, AccountMembershipStore.WARNING_STATE_KEY), parsed.getEpochSecond());
 		}
 		else
 		{
 			expiry = null;
+			manualZone = null;
 			manualWarnings = null;
 		}
 		refresh();
 		return result;
 	}
 
-	private void onInputEdited(String key, String value, String oldValue)
+	/** Swing thread: remembers a user edit of a per-character field with the dispatch it came from. */
+	private PanelEdit recordPanelEdit(String key, String value, String oldValue)
 	{
-		if (revertingPanelEdit)
+		PanelEdit edit = new PanelEdit(key, value, oldValue, activeProfileKey, store);
+		Object dispatch = swingDispatch.get();
+		if (dispatch != panelEditDispatch)
+		{
+			panelEdits.clear();
+			panelEditDispatch = dispatch;
+		}
+		if (dispatch != null)
+		{
+			panelEdits.add(edit);
+		}
+		return edit;
+	}
+
+	/**
+	 * RuneLite's general Reset button, on the Swing thread right after it wrote every setting's default. Tracking
+	 * mode and Manual expiration belong to the character, not to the panel, so the writes it made to them are
+	 * withdrawn (or undone if the client thread already saved them) and the panel shows the saved values again.
+	 * Other settings keep their reset defaults.
+	 */
+	@Override
+	public void resetConfiguration()
+	{
+		Object dispatch = swingDispatch.get();
+		if (dispatch == null || dispatch != panelEditDispatch || panelEdits.isEmpty())
 		{
 			return;
 		}
-		if (activeProfileKey == null)
+		List<PanelEdit> edits = new ArrayList<>(panelEdits);
+		panelEdits.clear();
+		panelEditDispatch = null;
+		List<PanelEdit> saved = new ArrayList<>();
+		restoringPanel = true;
+		try
 		{
-			// No character identified: never save; put the field back to what it showed before.
-			revertingPanelEdit = true;
-			try
+			for (int i = edits.size() - 1; i >= 0; i--)
 			{
-				if (oldValue == null)
+				PanelEdit edit = edits.get(i);
+				if (edit.withdraw())
 				{
-					configManager.unsetConfiguration(MembershipCountdownConfig.GROUP, key);
+					saved.add(edit);
+				}
+				if (edit.oldValue == null)
+				{
+					configManager.unsetConfiguration(MembershipCountdownConfig.GROUP, edit.key);
 				}
 				else
 				{
-					configManager.setConfiguration(MembershipCountdownConfig.GROUP, key, oldValue);
+					configManager.setConfiguration(MembershipCountdownConfig.GROUP, edit.key, edit.oldValue);
 				}
 			}
-			finally
-			{
-				revertingPanelEdit = false;
-			}
-			debug("Ignored a change to " + key + " because no character is logged in");
-			rejectedPanelEdit = true;
-			return;
 		}
-		if (testModeDays != null)
+		finally
 		{
-			chat("TEST MODE is on: this setting change was not saved. Turn TEST MODE off first.");
+			restoringPanel = false;
+		}
+		debug("RuneLite settings reset: kept the per-character tracking mode and Manual expiration");
+		if (!saved.isEmpty())
+		{
+			clientThread.invoke(() -> undoResetEdits(saved));
+		}
+	}
+
+	/** Client thread: restores values a general Reset had already saved for a character, newest first. */
+	private void undoResetEdits(List<PanelEdit> edits)
+	{
+		boolean activeCharacter = false;
+		for (PanelEdit edit : edits)
+		{
+			if (edit.rejected() && rejectedPanelEdits > 0)
+			{
+				rejectedPanelEdits--; // the Reset's own change, not the user's: no notice at the next login
+			}
+			if (edit.savedFor() != null)
+			{
+				edit.savedTo().set(edit.savedFor(), edit.key, edit.savedBefore());
+				activeCharacter |= edit.savedFor().equals(activeProfileKey) && edit.savedTo() == store;
+			}
+		}
+		if (activeCharacter)
+		{
+			mode = TrackingMode.resolve(store.getInput(activeProfileKey, MembershipCountdownConfig.TRACKING_MODE_KEY), "", "");
+			restoreLine();
+			loadManualExpiry();
+			chat("Settings reset: this character's tracking mode and Manual expiration were kept (" + mode + ").");
+			refresh();
+		}
+	}
+
+	/**
+	 * Client thread: saves a panel edit for the character and data it was made for. It is never applied to another
+	 * character or across a TEST MODE boundary; only the running character's own edits change what is shown.
+	 */
+	private void onInputEdited(PanelEdit edit)
+	{
+		if (revertingPanelEdit || !edit.begin())
+		{
+			return; // our own revert, or withdrawn by RuneLite's general Reset before it ran
+		}
+		String key = edit.key;
+		String value = edit.value;
+		if (edit.profile == null)
+		{
+			// Made with no character identified: never saved, even if a character has logged in since.
+			edit.reject();
+			debug("Ignored a change to " + key + " because no character was logged in");
+			if (activeProfileKey != null)
+			{
+				explainRejectedEdit(); // that character's load already put its own values in the panel
+				return;
+			}
+			revertPanelField(key, edit.oldValue);
+			rejectedPanelEdits++;
 			return;
 		}
-		if (!store.setInput(activeProfileKey, key, value))
+		if (edit.store.isSimulated())
+		{
+			if (edit.store == store && edit.profile.equals(activeProfileKey))
+			{
+				chat("TEST MODE is on: this setting change was not saved. Turn TEST MODE off first.");
+			}
+			else
+			{
+				debug("Dropped a change to " + key + " made during an earlier TEST MODE session");
+			}
+			return;
+		}
+		String savedBefore = edit.store.get(edit.profile, key);
+		if (!edit.store.setInput(edit.profile, key, value))
 		{
 			return; // unchanged, or our own mirror write
+		}
+		edit.saved(edit.store, edit.profile, savedBefore);
+		if (edit.store != store || !edit.profile.equals(activeProfileKey))
+		{
+			// Another character, or TEST MODE, is running now: saved for its own character only, with no runtime
+			// change and no chat; that character's next load uses it.
+			debug("Saved a change to " + key + " for the character it was made for, which is not running now");
+			return;
 		}
 		if (MembershipCountdownConfig.TRACKING_MODE_KEY.equals(key))
 		{
@@ -667,6 +1091,7 @@ public class MembershipCountdownPlugin extends Plugin
 			loadManualExpiry();
 			debug("Tracking mode changed to " + mode.name());
 			chat("Tracking mode for this character: " + mode + ".");
+			suggestLocalTimeZone();
 			return;
 		}
 		ExpirationParser.Result result = loadManualExpiry();
@@ -679,17 +1104,79 @@ public class MembershipCountdownPlugin extends Plugin
 		{
 			chat("Manual expiration saved for this character" + note + ".");
 		}
+		suggestLocalTimeZone();
 	}
 
-	private void resetSmartTracking()
+	/**
+	 * After the user's own Manual setup edit: names the local time zone once per character, if no time zone was ever
+	 * saved for it (the panel's UTC is then only the default). Informational: nothing is changed.
+	 */
+	private void suggestLocalTimeZone()
 	{
-		if (activeProfileKey != null)
+		if (mode != TrackingMode.MANUAL || store.isSimulated()
+			|| store.get(activeProfileKey, MembershipCountdownConfig.TIME_ZONE_KEY) != null
+			|| store.get(activeProfileKey, AccountMembershipStore.ZONE_HINT_SHOWN_KEY) != null)
+		{
+			return;
+		}
+		ZoneId local = localZone.get();
+		if (local.normalized().equals(ZoneOffset.UTC))
+		{
+			return; // the default already is the local time
+		}
+		store.set(activeProfileKey, AccountMembershipStore.ZONE_HINT_SHOWN_KEY, "1");
+		chat("Your local time zone is " + local.getId() + ". You can enter it in Manual Settings.");
+	}
+
+	/** Puts a per-character panel field back to what it showed, ignoring the change event this causes. */
+	private void revertPanelField(String key, String oldValue)
+	{
+		revertingPanelEdit = true;
+		try
+		{
+			if (oldValue == null)
+			{
+				configManager.unsetConfiguration(MembershipCountdownConfig.GROUP, key);
+			}
+			else
+			{
+				configManager.setConfiguration(MembershipCountdownConfig.GROUP, key, oldValue);
+			}
+		}
+		finally
+		{
+			revertingPanelEdit = false;
+		}
+	}
+
+	private void explainRejectedEdit()
+	{
+		chat("A setting change made while logged out was not saved: Tracking mode and Manual expiration are "
+			+ "saved per character, so change them while logged in. This character uses the " + mode
+			+ " tracking mode. Close and reopen the plugin settings to see its values.");
+	}
+
+	/**
+	 * @param target      the character that was logged in when the user confirmed the reset, or null
+	 * @param targetStore the real or TEST MODE session data shown then; the reset never runs on any other
+	 */
+	private void resetSmartTracking(String target, AccountMembershipStore targetStore)
+	{
+		if (target != null && (!target.equals(activeProfileKey) || targetStore != store))
+		{
+			debug("Smart Tracking reset cancelled: the character or TEST MODE session changed before it could run");
+			chat("Reset learned observations was cancelled because the character or TEST MODE changed. "
+				+ "Nothing was deleted.");
+		}
+		else if (target != null)
 		{
 			smart.reset();
 			saveSmart();
 			clearPending();
 			debug("Smart Tracking observations reset by user");
-			chat("Smart Tracking observations reset for this character.");
+			chat(store.isSimulated()
+				? "TEST MODE: simulated Smart Tracking observations reset. Your real data was not changed."
+				: "Smart Tracking observations reset for this character.");
 			refresh();
 		}
 		configManager.unsetConfiguration(MembershipCountdownConfig.GROUP, MembershipCountdownConfig.RESET_SMART_KEY);
@@ -986,6 +1473,7 @@ public class MembershipCountdownPlugin extends Plugin
 	/** Recomputes what to show for the active mode and updates the widget, status and warnings. */
 	private void refresh()
 	{
+		shownEstimate = -1;
 		if (activeProfileKey == null)
 		{
 			setStatus(null);
@@ -1014,7 +1502,7 @@ public class MembershipCountdownPlugin extends Plugin
 		int days = currentDays;
 		if (mode == TrackingMode.SMART && days > 0)
 		{
-			long unchangedSince = Math.max(sessionStart + SmartTracker.SETTLE_SECONDS, lastDayChangeAt);
+			long unchangedSince = unchangedSince();
 			if (smart.checkProvisional(days, now))
 			{
 				saveSmart();
@@ -1068,6 +1556,7 @@ public class MembershipCountdownPlugin extends Plugin
 		long remaining = mode == TrackingMode.SMART && config.showEstimate()
 			? smart.estimateRemainingSeconds(days, now) : SmartTracker.NO_ESTIMATE;
 		boolean likelyExpired = remaining != SmartTracker.NO_ESTIMATE && remaining <= 0;
+		shownEstimate = remaining == SmartTracker.NO_ESTIMATE ? -1 : smart.estimatedExpiry();
 		// One status per refresh, so the debug log only records real changes.
 		setStatus(likelyExpired ? TrackingStatus.SMART_LIKELY_EXPIRED
 			: mode == TrackingMode.SMART ? TrackingStatus.forSmart(smart.confidence()) : TrackingStatus.AUTOMATIC_AVAILABLE);
@@ -1132,7 +1621,8 @@ public class MembershipCountdownPlugin extends Plugin
 		if (expiry == null)
 		{
 			restoreLine();
-			setStatus(TrackingStatus.MANUAL_MISSING);
+			setStatus(manualProblem == null || manualProblem == ExpirationParser.Problem.DATE_MISSING
+				|| manualProblem == ExpirationParser.Problem.TIME_MISSING ? TrackingStatus.MANUAL_MISSING : TrackingStatus.MANUAL_INVALID);
 			return;
 		}
 
@@ -1188,45 +1678,206 @@ public class MembershipCountdownPlugin extends Plugin
 			tooltipText = null;
 			return;
 		}
-		StringBuilder text = new StringBuilder("Membership Countdown</br>");
+		tooltipText = buildTooltip(newStatus);
+	}
+
+	/** Since when the game's day counter has been watched without change, as Smart Tracking's contradiction check uses it. */
+	private long unchangedSince()
+	{
+		return Math.max(sessionStart + SmartTracker.SETTLE_SECONDS, lastDayChangeAt);
+	}
+
+	/**
+	 * The Account-tab tooltip: RuneLite tooltip text, lines split by {@code </br>}, {@code <col>} for colour.
+	 * Presentation only: shows what the status and Smart Tracking already know, never a new calculation.
+	 */
+	private String buildTooltip(TrackingStatus shown)
+	{
+		StringBuilder text = new StringBuilder(TOOLTIP_HEADER);
 		if (testModeDays != null)
 		{
-			text.append("TEST MODE - simulated data, not your membership</br>");
+			text.append(BR).append("<col=ffff00>TEST MODE - simulated data, not your membership</col>");
 		}
-		text.append(newStatus.label);
-		if (newStatus == TrackingStatus.SMART_PROVISIONAL)
+		text.append(BR).append(BR).append("Mode: ").append(mode)
+			.append(BR).append("Status: ").append(shortStatus(shown));
+		switch (shown)
 		{
-			text.append("</br>").append(provisionalSource());
+			case AUTOMATIC_AVAILABLE:
+				text.append(BR).append("Membership: ").append(currentDays).append(currentDays == 1 ? " day left" : " days left")
+					.append(BR).append(BR).append("Based on the game's day counter.");
+				break;
+			case MANUAL_CONFIGURED:
+				appendManualExpiry(text, "Expiration:");
+				break;
+			case MANUAL_OUTDATED:
+				text.append(BR).append("The game's days conflict with your entry.");
+				appendManualExpiry(text, "Entered expiration:");
+				break;
+			case MANUAL_MISSING:
+			case MANUAL_INVALID:
+				text.append(BR).append(BR);
+				if (manualProblem == null)
+				{
+					text.append("No expiration entered.").append(BR).append("Enter a date and time in Manual Settings.");
+				}
+				else
+				{
+					text.append(manualProblem.what).append(BR).append(manualProblem.fix);
+				}
+				break;
+			case EXPIRED:
+				text.append(BR).append("Confirmed by the game.");
+				break;
+			case MEMBERSHIP_PENDING:
+				text.append(BR).append("Log out and back in to apply it.");
+				break;
+			case SMART_LIKELY_EXPIRED:
+				text.append(BR).append(BR).append("Estimated expiration passed:")
+					.append(BR).append(estimateTime.format(shownEstimate, localZone.get()))
+					.append(BR).append("The game still reports days;")
+					.append(BR).append("not a confirmed expiry.");
+				break;
+			case SMART_LEARNING:
+			case SMART_PROVISIONAL:
+			case SMART_ESTIMATED:
+			case SMART_INSUFFICIENT_DATA:
+				appendSmartEstimate(text, shown);
+				break;
+			default:
+				break;
 		}
 		if (mode == TrackingMode.SMART)
 		{
-			text.append("</br>Live rollovers observed: ").append(smart.acceptedCount());
-			if (smartUnreadable)
+			appendSmartProgress(text, shown);
+		}
+		return text.toString();
+	}
+
+	/** The status name without the mode it starts with or the details the tooltip shows on their own lines. */
+	private String shortStatus(TrackingStatus shown)
+	{
+		String label = shown.label;
+		String modePrefix = mode + " - ";
+		if (label.startsWith(modePrefix))
+		{
+			label = label.substring(modePrefix.length());
+		}
+		for (String details : new String[]{" (", " - "})
+		{
+			int at = label.indexOf(details);
+			if (at > 0)
 			{
-				text.append("</br>Saved data could not be read; a copy was kept.");
+				label = label.substring(0, at);
 			}
 		}
-		if (newStatus == TrackingStatus.SMART_ESTIMATED)
+		return label;
+	}
+
+	private void appendManualExpiry(StringBuilder text, String title)
+	{
+		if (expiry == null || manualZone == null)
 		{
-			text.append("</br>~ = estimate, not exact");
+			return;
 		}
-		else if (newStatus == TrackingStatus.SMART_PROVISIONAL)
+		long at = expiry.getEpochSecond();
+		ZoneId local = localZone.get();
+		text.append(BR).append(BR).append(title)
+			.append(BR).append(manualTime.format(at, manualZone))
+			.append(BR).append("Time zone: ").append(manualZone.getId());
+		if (!manualZone.getRules().getOffset(expiry).equals(local.getRules().getOffset(expiry)))
 		{
-			text.append("</br>~ = provisional estimate, not a confirmed expiration");
+			text.append(BR).append("Your time: ").append(manualLocalTime.format(at, local));
 		}
-		else if (newStatus == TrackingStatus.SMART_LEARNING || newStatus == TrackingStatus.SMART_INSUFFICIENT_DATA)
+	}
+
+	/** Smart Tracking's estimated expiration and next day change, only while the Account tab shows that estimate. */
+	private void appendSmartEstimate(StringBuilder text, TrackingStatus shown)
+	{
+		if (shown != TrackingStatus.SMART_PROVISIONAL && shown != TrackingStatus.SMART_ESTIMATED)
 		{
-			SmartTracker.Invalidation dropped = smart.getInvalidation();
-			if (dropped != null)
+			return;
+		}
+		if (!config.showEstimate())
+		{
+			text.append(BR).append(BR).append("Estimated countdown is off:")
+				.append(BR).append("the Account tab shows the game's days.");
+			return;
+		}
+		if (shownEstimate < 0)
+		{
+			text.append(BR).append(BR).append("Showing the game's days until they")
+				.append(BR).append("match the estimate again.");
+			return;
+		}
+		ZoneId local = localZone.get();
+		text.append(BR).append(BR).append("Estimated expiration:")
+			.append(BR).append(estimateTime.format(shownEstimate, local));
+		long now = nowSeconds();
+		long next = smart.expectedDayChange(unchangedSince(), now);
+		if (next < 0 || next >= shownEstimate - SmartTracker.CONSISTENCY_TOLERANCE_SECONDS)
+		{
+			return; // none predicted, or it is the expiration itself
+		}
+		if (next <= now)
+		{
+			text.append(BR).append(BR).append("Day change expected at ").append(dayChangeClock.format(next, local))
+				.append(BR).append("Waiting for the game to update.");
+		}
+		else
+		{
+			text.append(BR).append(BR).append("Next expected day change:")
+				.append(BR).append(dayChangeTime.format(next, local));
+		}
+	}
+
+	/** Learning progress toward an Estimated countdown, then what it is based on; Smart Tracking mode only. */
+	private void appendSmartProgress(StringBuilder text, TrackingStatus shown)
+	{
+		SmartTracker.Confidence confidence = smart.confidence();
+		boolean smartStatus = shown == TrackingStatus.SMART_LEARNING || shown == TrackingStatus.SMART_PROVISIONAL
+			|| shown == TrackingStatus.SMART_ESTIMATED || shown == TrackingStatus.SMART_INSUFFICIENT_DATA
+			|| shown == TrackingStatus.SMART_LIKELY_EXPIRED;
+		text.append(BR);
+		if (smartStatus)
+		{
+			text.append(BR).append("Learning progress: ");
+			if (confidence == SmartTracker.Confidence.INSUFFICIENT_DATA)
 			{
-				text.append("</br>Previous estimate dropped: ").append(dropped.reason).append('.');
+				text.append("on hold");
 			}
-			if (newStatus == TrackingStatus.SMART_LEARNING || dropped != null)
+			else
 			{
-				text.append("</br>Waiting for a live rollover.");
+				text.append(Math.min(smart.consistentRollovers(), SmartTracker.ESTIMATED_ROLLOVERS))
+					.append(" of ").append(SmartTracker.ESTIMATED_ROLLOVERS);
+			}
+			if (shown == TrackingStatus.SMART_PROVISIONAL)
+			{
+				text.append(BR).append(provisionalSource());
+			}
+			if (shown == TrackingStatus.SMART_ESTIMATED || shown == TrackingStatus.SMART_LIKELY_EXPIRED)
+			{
+				text.append(BR).append("~ Estimated time, not exact");
+			}
+			else if (shown == TrackingStatus.SMART_PROVISIONAL)
+			{
+				text.append(BR).append("~ Provisional, not a confirmed expiration");
+			}
+			else
+			{
+				SmartTracker.Invalidation dropped = smart.getInvalidation();
+				if (dropped != null)
+				{
+					text.append(BR).append("Previous estimate dropped:").append(BR)
+						.append(Character.toUpperCase(dropped.reason.charAt(0))).append(dropped.reason.substring(1)).append('.');
+				}
+				text.append(BR).append("Waiting for a live day change.");
 			}
 		}
-		tooltipText = text.toString();
+		text.append(BR).append("Day changes seen live: ").append(smart.acceptedCount());
+		if (smartUnreadable)
+		{
+			text.append(BR).append("Saved data could not be read; a copy was kept.");
+		}
 	}
 
 	/** Which data a provisional estimate comes from, for the tooltip. */
@@ -1234,14 +1885,49 @@ public class MembershipCountdownPlugin extends Plugin
 	{
 		if (smart.acceptedCount() == 0)
 		{
-			return "Estimated from membership activation.";
+			return "Based on Bond or membership activation.";
 		}
 		if (smart.reanchoredAfterConflict())
 		{
-			return "Re-anchored to the latest rollover (an earlier one was at a different time).";
+			return "Re-anchored to the latest day change;" + BR + "an earlier one was at a different time.";
 		}
-		return smart.getActivationEpoch() > 0 ? "Estimated from membership activation, re-anchored to a live rollover."
-			: "Estimated from first rollover.";
+		return smart.getActivationEpoch() > 0 ? "Based on activation, re-anchored to a day change."
+			: "Based on the first observed day change.";
+	}
+
+	private static final String BR = "</br>";
+	private static final String TOOLTIP_HEADER = "<col=ff981f>Membership Countdown v" + MembershipCountdownConfig.VERSION + "</col>";
+
+	/**
+	 * A tooltip time, formatted again only when its time or zone changes (the tooltip is rebuilt every refresh).
+	 * English month names; with {@code offset}, the zone's UTC offset at that moment, so daylight saving is exact.
+	 */
+	private static final class CachedTime
+	{
+		private final DateTimeFormatter format;
+		private final boolean offset;
+		private long epochSecond = Long.MIN_VALUE;
+		private ZoneId zone;
+		private String text;
+
+		CachedTime(String pattern, boolean offset)
+		{
+			this.format = DateTimeFormatter.ofPattern(pattern, Locale.ENGLISH);
+			this.offset = offset;
+		}
+
+		String format(long at, ZoneId in)
+		{
+			if (at != epochSecond || !in.equals(zone))
+			{
+				java.time.ZonedDateTime time = Instant.ofEpochSecond(at).atZone(in);
+				ZoneOffset utcOffset = time.getOffset();
+				text = time.format(format) + (!offset ? "" : utcOffset.getTotalSeconds() == 0 ? " (UTC)" : " (UTC" + utcOffset.getId() + ")");
+				epochSecond = at;
+				zone = in;
+			}
+			return text;
+		}
 	}
 
 	private Set<WarningState.Warning> enabledWarnings()
@@ -1542,9 +2228,20 @@ public class MembershipCountdownPlugin extends Plugin
 			testModeSink.accept("chat: " + message);
 			return;
 		}
+		chatLine(CHAT_PREFIX + message);
+	}
+
+	/** One game message exactly as given (no prefix); only while logged in, never queued. */
+	private void chatLine(String text)
+	{
+		if (testModeDays != null && testModeSink != null)
+		{
+			testModeSink.accept("chat: " + text);
+			return;
+		}
 		if (client.getGameState() == GameState.LOGGED_IN)
 		{
-			client.addChatMessage(ChatMessageType.GAMEMESSAGE, "", CHAT_PREFIX + message, null);
+			client.addChatMessage(ChatMessageType.GAMEMESSAGE, "", text, null);
 		}
 	}
 
@@ -1596,6 +2293,84 @@ public class MembershipCountdownPlugin extends Plugin
 		catch (NumberFormatException e)
 		{
 			return 0;
+		}
+	}
+
+	/**
+	 * A user edit of a per-character panel field, made on the Swing thread and saved later on the client thread
+	 * unless RuneLite's general Reset withdraws it first. Shared by both threads, so access is synchronized.
+	 */
+	private static final class PanelEdit
+	{
+		final String key;
+		final String value;
+		/** What the panel field showed before the edit (the character's mirrored value). */
+		final String oldValue;
+		/** The character the edit was made for (null: none logged in) and the real or TEST MODE data then. */
+		final String profile;
+		final AccountMembershipStore store;
+		private boolean withdrawn;
+		private boolean rejected;
+		private boolean started;
+		private AccountMembershipStore savedTo;
+		private String savedFor;
+		private String savedBefore;
+
+		PanelEdit(String key, String value, String oldValue, String profile, AccountMembershipStore store)
+		{
+			this.key = key;
+			this.value = value;
+			this.oldValue = oldValue;
+			this.profile = profile;
+			this.store = store;
+		}
+
+		/** Client thread: the edit was made with no character logged in and was not saved. */
+		synchronized void reject()
+		{
+			rejected = true;
+		}
+
+		synchronized boolean rejected()
+		{
+			return rejected;
+		}
+
+		/** Client thread: false if the edit was withdrawn and must not run. */
+		synchronized boolean begin()
+		{
+			started = !withdrawn;
+			return started;
+		}
+
+		/** Client thread: the edit changed this character's saved value, which was {@code before}. */
+		synchronized void saved(AccountMembershipStore store, String profile, String before)
+		{
+			savedTo = store;
+			savedFor = profile;
+			savedBefore = before;
+		}
+
+		/** Swing thread: stops the edit; true if it already ran and its saved value must be undone. */
+		synchronized boolean withdraw()
+		{
+			withdrawn = true;
+			return started;
+		}
+
+		synchronized AccountMembershipStore savedTo()
+		{
+			return savedTo;
+		}
+
+		synchronized String savedFor()
+		{
+			return savedFor;
+		}
+
+		synchronized String savedBefore()
+		{
+			return savedBefore;
 		}
 	}
 }

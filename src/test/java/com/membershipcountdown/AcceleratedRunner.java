@@ -30,6 +30,8 @@ final class AcceleratedRunner
 	/** Synthetic virtual start of every scenario: 2030-03-01T10:00:00Z. */
 	static final long START = 1898589600L;
 	private static final String LABEL = "TEST MODE: ";
+	/** Starts each further line of a failure in the report. */
+	static final String FAILURE_INDENT = "\n    ";
 	/**
 	 * The player's settings that change what the plugin shows or sends in the scenarios. Checks read them
 	 * (never write them) and expect the behaviour for the actual value. All default to on. Display-only
@@ -513,8 +515,8 @@ final class AcceleratedRunner
 			check(what, true, condition);
 			if (!condition)
 			{
-				report.failures.set(report.failures.size() - 1,
-					report.failures.get(report.failures.size() - 1).replace("actual: false", "actual: " + actual));
+				report.failures.set(report.failures.size() - 1, report.failures.get(report.failures.size() - 1)
+					.replace(FAILURE_INDENT + "Actual: false" + FAILURE_INDENT, FAILURE_INDENT + "Actual: " + actual + FAILURE_INDENT));
 			}
 		}
 
@@ -522,10 +524,15 @@ final class AcceleratedRunner
 		{
 			current.failed++;
 			SmartTracker smart = smart();
-			report.failures.add(current.name + " | " + what + " | expected: " + expected + " | actual: " + actual
-				+ " | simulated time " + Instant.ofEpochSecond(virtualNow()) + " (+" + (virtualNow() - START) + " s)"
-				+ " | status " + plugin.currentStatus() + " | confidence " + smart.confidence()
-				+ " | simulated days " + days + " | saved last days " + sim(AccountMembershipStore.LAST_KNOWN_DAYS_KEY));
+			// One field per line and no '|': "Show last test report" puts each line in the game's chat, which hides
+			// a message's text before its first '|'. The values stay raw here; the chat removes markup.
+			report.failures.add("FAIL: " + current.name
+				+ FAILURE_INDENT + "Check: " + what
+				+ FAILURE_INDENT + "Expected: " + expected
+				+ FAILURE_INDENT + "Actual: " + actual
+				+ FAILURE_INDENT + "Simulated time " + Instant.ofEpochSecond(virtualNow()) + " (+" + (virtualNow() - START) + " s)"
+				+ "; status " + plugin.currentStatus() + "; confidence " + smart.confidence()
+				+ "; simulated days " + days + "; saved days " + sim(AccountMembershipStore.LAST_KNOWN_DAYS_KEY));
 		}
 
 		void line(String expectedPlain)

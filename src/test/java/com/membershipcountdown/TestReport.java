@@ -31,8 +31,8 @@ final class TestReport
 	}
 
 	private static final int MAX_LISTED_FAILURES = 25;
-	/** Kept equal to build.gradle's version by a test. */
-	static final String PLUGIN_VERSION = "1.2.3";
+	/** The plugin's own version constant (kept equal to build.gradle's version by a test). */
+	static final String PLUGIN_VERSION = MembershipCountdownConfig.VERSION;
 
 	final List<ScenarioResult> results = new ArrayList<>();
 	final List<String> failures = new ArrayList<>();

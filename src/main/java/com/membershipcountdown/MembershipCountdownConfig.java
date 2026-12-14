@@ -9,52 +9,90 @@ import net.runelite.client.config.ConfigSection;
 public interface MembershipCountdownConfig extends Config
 {
 	String GROUP = "membershipcountdown";
+	/**
+	 * The installed plugin version: the single source for every version shown at runtime. A compile-time constant,
+	 * so it works with the Plugin Hub's standard build; a test keeps build.gradle's version equal to it.
+	 */
+	String VERSION = "1.3.0";
 
 	String TRACKING_MODE_KEY = "trackingMode";
 	String EXPIRY_DATE_KEY = "expiryDate";
 	String EXPIRY_TIME_KEY = "expiryTime";
 	String TIME_ZONE_KEY = "timeZone";
 	String RESET_SMART_KEY = "resetSmartTracking";
+	String OPEN_GITHUB_KEY = "openGitHubPage";
+	String REPORT_BUG_KEY = "reportBug";
+	String NOTIFY_PLUGIN_UPDATE_KEY = "notifyPluginUpdate";
+	/**
+	 * Internal, not a setting: the last plugin version that ran in this RuneLite settings profile. Not a ConfigItem,
+	 * so RuneLite's general Reset never touches it. Holds a version number only.
+	 */
+	String INSTALLED_VERSION_KEY = "installedVersion";
 	String DEFAULT_TIME_ZONE = "UTC";
 
 	@ConfigSection(
-		name = "Membership (per character)",
+		name = "Membership Tracking",
 		description = "Saved separately for each logged-in OSRS character. Log in before editing.",
 		position = 0
 	)
 	String membershipSection = "membershipSection";
 
 	@ConfigSection(
+		name = "Manual Settings",
+		description = "Used when Tracking mode is Manual. The expiration date, time and time zone are saved "
+			+ "separately for each logged-in OSRS character. Log in before editing.",
+		position = 1
+	)
+	String manualSection = "manualSection";
+
+	@ConfigSection(
 		name = "Smart Tracking",
 		description = "Learns when the game's membership day counter ticks down to estimate the expiration",
-		position = 1
+		position = 2
 	)
 	String smartSection = "smartSection";
 
 	@ConfigSection(
-		name = "Display",
+		name = "Appearance",
 		description = "How membership is shown in the Account tab",
-		position = 2
+		position = 3
 	)
 	String displaySection = "displaySection";
 
 	@ConfigSection(
 		name = "Notifications",
 		description = "Membership warnings",
-		position = 3
+		position = 4
 	)
 	String notificationSection = "notificationSection";
 
-	// The four per-character fields below mirror the logged-in character's saved values. The
-	// plugin copies edits into that character's RuneScape-profile config and refills these fields
-	// whenever the active character changes.
+	@ConfigSection(
+		name = "Advanced",
+		description = "Rarely needed actions that change this character's stored tracking data",
+		position = 5,
+		closedByDefault = true
+	)
+	String advancedSection = "advancedSection";
+
+	@ConfigSection(
+		name = "Information \u2013 v" + VERSION,
+		description = "Installed version, project page and bug reports",
+		position = 6,
+		closedByDefault = true
+	)
+	String informationSection = "informationSection";
+
+	// The four per-character fields (tracking mode and the three Manual inputs) mirror the logged-in
+	// character's saved values, whatever section shows them. The plugin copies edits into that
+	// character's RuneScape-profile config and refills these fields whenever the active character changes.
 
 	@ConfigItem(
 		keyName = TRACKING_MODE_KEY,
 		name = "Tracking mode",
-		description = "Automatic: the game's remaining days (works with Bonds). "
-			+ "Smart Tracking: an estimate (~) learned from watching the day counter. "
-			+ "Manual: countdown to the date and time you enter below.",
+		description = "Automatic: whole game days.<br>"
+			+ "Manual: countdown to your entered expiration.<br>"
+			+ "Smart: learned estimate (~), not an exact time.<br>"
+			+ "Saved separately for each character.",
 		section = membershipSection,
 		position = 0
 	)
@@ -65,10 +103,10 @@ public interface MembershipCountdownConfig extends Config
 
 	@ConfigItem(
 		keyName = EXPIRY_DATE_KEY,
-		name = "Expiration date (Manual)",
-		description = "Manual mode only. Membership expiration date as YYYY-MM-DD, e.g. 2027-02-17.",
-		section = membershipSection,
-		position = 1
+		name = "Expiration date",
+		description = "Format YYYY-MM-DD, for example 2027-02-17.",
+		section = manualSection,
+		position = 0
 	)
 	default String expiryDate()
 	{
@@ -77,11 +115,10 @@ public interface MembershipCountdownConfig extends Config
 
 	@ConfigItem(
 		keyName = EXPIRY_TIME_KEY,
-		name = "Expiration time (Manual)",
-		description = "Manual mode only. 24-hour HH:mm:ss, e.g. 18:30:00. "
-			+ "Required: the countdown is never shown without an exact time.",
-		section = membershipSection,
-		position = 2
+		name = "Expiration time",
+		description = "Required. 24-hour HH:mm or HH:mm:ss, for example 18:30 or 18:30:00.",
+		section = manualSection,
+		position = 1
 	)
 	default String expiryTime()
 	{
@@ -90,11 +127,10 @@ public interface MembershipCountdownConfig extends Config
 
 	@ConfigItem(
 		keyName = TIME_ZONE_KEY,
-		name = "Time zone (Manual)",
-		description = "Manual mode only. UTC (default), a region ID such as Europe/London "
-			+ "(daylight saving handled), or a fixed offset such as +02:00.",
-		section = membershipSection,
-		position = 3
+		name = "Time zone",
+		description = "UTC, a region such as Europe/Helsinki, or an offset such as +02:00.",
+		section = manualSection,
+		position = 2
 	)
 	default String timeZone()
 	{
@@ -104,9 +140,14 @@ public interface MembershipCountdownConfig extends Config
 	@ConfigItem(
 		keyName = RESET_SMART_KEY,
 		name = "Reset learned observations",
-		description = "Tick to delete this character's Smart Tracking observations. Unticks itself.",
-		section = smartSection,
-		position = 0
+		description = "Deletes the logged-in character's learned day changes and Bond activation data.<br>"
+			+ "Shows whole days until it learns again. Unticks itself.",
+		section = advancedSection,
+		position = 0,
+		warning = "Reset learned observations for the logged-in character?\n\n"
+			+ "This deletes its learned membership day changes and Bond activation data.\n"
+			+ "Smart Tracking shows whole days until it learns again.\n"
+			+ "This cannot be undone."
 	)
 	default boolean resetSmartTracking()
 	{
@@ -115,10 +156,10 @@ public interface MembershipCountdownConfig extends Config
 
 	@ConfigItem(
 		keyName = "showSeconds",
-		name = "Show seconds (Manual)",
-		description = "Show seconds in the Manual countdown. Estimates never show seconds.",
+		name = "Seconds (Manual)",
+		description = "Shows seconds in the Manual countdown if the line fits.",
 		section = displaySection,
-		position = 0
+		position = 1
 	)
 	default boolean showSeconds()
 	{
@@ -127,11 +168,10 @@ public interface MembershipCountdownConfig extends Config
 
 	@ConfigItem(
 		keyName = "showSmartSeconds",
-		name = "Show seconds (Smart Tracking)",
-		description = "Add seconds to the Smart Tracking estimate, e.g. ~10d 19h 34m 28s. Display precision only: "
-			+ "the estimate is still approximate (the ~ stays). Falls back to minutes if the line is too wide.",
+		name = "Seconds (Smart)",
+		description = "Shows seconds in Smart estimates without improving their accuracy.",
 		section = displaySection,
-		position = 1
+		position = 2
 	)
 	default boolean showSmartSeconds()
 	{
@@ -140,11 +180,11 @@ public interface MembershipCountdownConfig extends Config
 
 	@ConfigItem(
 		keyName = "membershipLayout",
-		name = "Membership layout",
-		description = "Single line: 'Membership: ~10d 19h 34m'. Two lines: 'Membership:' above the time, both centred. "
-			+ "Two lines use tighter line spacing to stay above the Open Store button; if they don't fit, one line is shown.",
+		name = "Display layout",
+		description = "One line, or 'Membership:' above the time.<br>"
+			+ "Two lines fall back to one if they don't fit.",
 		section = displaySection,
-		position = 5
+		position = 0
 	)
 	default MembershipLayout membershipLayout()
 	{
@@ -154,10 +194,10 @@ public interface MembershipCountdownConfig extends Config
 	@ConfigItem(
 		keyName = "dynamicColors",
 		name = "Dynamic colors",
-		description = "Yellow at 3 days or less, red under 24 hours (or 1 day) and when expired. "
-			+ "Off keeps the original text color.",
+		description = "Yellow at 3 days or less; red under 24 hours (or 1 game day)<br>"
+			+ "and when expired or likely expired.",
 		section = displaySection,
-		position = 2
+		position = 3
 	)
 	default boolean dynamicColors()
 	{
@@ -166,11 +206,11 @@ public interface MembershipCountdownConfig extends Config
 
 	@ConfigItem(
 		keyName = "showEstimate",
-		name = "Show Smart estimate (~)",
-		description = "In Smart Tracking mode, show the estimated ~d h m countdown once enough "
-			+ "observations agree. Off always shows the game's whole days.",
-		section = displaySection,
-		position = 3
+		name = "Show estimated countdown",
+		description = "Shows the Smart estimate (~). Off shows whole game days<br>"
+			+ "and disables Likely expired. Learned data is kept.",
+		section = smartSection,
+		position = 0
 	)
 	default boolean showEstimate()
 	{
@@ -179,11 +219,11 @@ public interface MembershipCountdownConfig extends Config
 
 	@ConfigItem(
 		keyName = "validateMembership",
-		name = "Validate manual expiration",
-		description = "Manual mode: compare your entry with the game's remaining days and show the "
-			+ "original text if they disagree",
-		section = displaySection,
-		position = 4
+		name = "Check against game days",
+		description = "Shows the game's membership text instead of your countdown<br>"
+			+ "if your expiration clearly conflicts with the game's days.",
+		section = manualSection,
+		position = 3
 	)
 	default boolean validateMembership()
 	{
@@ -192,8 +232,8 @@ public interface MembershipCountdownConfig extends Config
 
 	@ConfigItem(
 		keyName = "warningsEnabled",
-		name = "Enable membership warnings",
-		description = "Master switch for all membership notifications",
+		name = "Enable notifications",
+		description = "Master switch for all notifications below.",
 		section = notificationSection,
 		position = 0
 	)
@@ -204,8 +244,9 @@ public interface MembershipCountdownConfig extends Config
 
 	@ConfigItem(
 		keyName = "notifyThreeDays",
-		name = "Notify at 3 days",
-		description = "Notify once when 3 days of membership remain",
+		name = "3 days remaining",
+		description = "Once at 3 days left: by your Manual expiration,<br>"
+			+ "or by the game's days in Automatic and Smart.",
 		section = notificationSection,
 		position = 1
 	)
@@ -216,8 +257,9 @@ public interface MembershipCountdownConfig extends Config
 
 	@ConfigItem(
 		keyName = "notifyTwentyFourHours",
-		name = "Notify at 24 hours / 1 day",
-		description = "Notify once when 24 hours remain (Manual) or the game reports 1 day left (Automatic/Smart)",
+		name = "1 day remaining",
+		description = "Manual: once at 24 hours left.<br>"
+			+ "Automatic and Smart: once when the game reports 1 day (not exact).",
 		section = notificationSection,
 		position = 2
 	)
@@ -228,8 +270,8 @@ public interface MembershipCountdownConfig extends Config
 
 	@ConfigItem(
 		keyName = "notifyOneHour",
-		name = "Notify at 1 hour (Manual)",
-		description = "Manual mode only: whole-day game data can't support an exact 1-hour warning",
+		name = "1 hour left (Manual)",
+		description = "Once at 1 hour before your entered expiration.",
 		section = notificationSection,
 		position = 3
 	)
@@ -240,8 +282,8 @@ public interface MembershipCountdownConfig extends Config
 
 	@ConfigItem(
 		keyName = "notifyExtension",
-		name = "Notify when membership is extended",
-		description = "Notify once when the game's remaining days go up (Bond, subscription or other)",
+		name = "Membership extended",
+		description = "Each time the game's membership days go up, including a renewal.",
 		section = notificationSection,
 		position = 4
 	)
@@ -252,8 +294,9 @@ public interface MembershipCountdownConfig extends Config
 
 	@ConfigItem(
 		keyName = "notifyOutdated",
-		name = "Notify when manual info may be outdated",
-		description = "Notify once when the game's remaining days disagree with your manual expiration",
+		name = "Manual data mismatch",
+		description = "Once when the game's days conflict with your Manual expiration.<br>"
+			+ "Requires Check against game days.",
 		section = notificationSection,
 		position = 5
 	)
@@ -264,13 +307,51 @@ public interface MembershipCountdownConfig extends Config
 
 	@ConfigItem(
 		keyName = "notifyLikelyExpired",
-		name = "Notify when membership likely expired",
-		description = "Smart Tracking: notify once when the estimated expiration passes, before the game confirms it",
+		name = "Likely expired (Smart)",
+		description = "Once when an Estimated countdown passes while the game still reports days.<br>"
+			+ "Not a confirmed expiry. Requires Show estimated countdown.",
 		section = notificationSection,
 		position = 6
 	)
 	default boolean notifyLikelyExpired()
 	{
 		return true;
+	}
+
+	@ConfigItem(
+		keyName = NOTIFY_PLUGIN_UPDATE_KEY,
+		name = "Plugin update notification",
+		description = "Shows a chat message once when the plugin is updated.",
+		section = notificationSection,
+		position = 7
+	)
+	default boolean notifyPluginUpdate()
+	{
+		return true;
+	}
+
+	@ConfigItem(
+		keyName = OPEN_GITHUB_KEY,
+		name = "Open GitHub page",
+		description = "Opens the Membership Countdown GitHub repository.",
+		section = informationSection,
+		position = 0
+	)
+	default boolean openGitHubPage()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = REPORT_BUG_KEY,
+		name = "Report a bug",
+		description = "Opens GitHub Issues and shows a privacy-safe diagnostic summary in chat.<br>"
+			+ "Nothing is sent automatically.",
+		section = informationSection,
+		position = 1
+	)
+	default boolean reportBug()
+	{
+		return false;
 	}
 }

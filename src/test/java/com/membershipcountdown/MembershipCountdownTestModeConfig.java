@@ -27,6 +27,8 @@ public interface MembershipCountdownTestModeConfig extends Config
 	String RUN_ALL = "runAllScenarios";
 	String STOP_AUTOMATED = "stopAutomated";
 	String SHOW_REPORT = "showReport";
+	String PREVIEW_UPDATE = "previewUpdateNotice";
+	String PREVIEW_WELCOME = "previewWelcomeMessage";
 	String LAST_REPORT = "lastReport";
 	// Simulator state, kept so a RuneLite restart continues the same simulation.
 	String STATE_OFFSET = "stateClockOffset";
@@ -209,6 +211,24 @@ public interface MembershipCountdownTestModeConfig extends Config
 		description = "Deletes this character's simulated observations and restarts the simulation at the "
 			+ "starting days. Real data is not touched. Unticks itself.", position = 8)
 	default boolean clearData()
+	{
+		return false;
+	}
+
+	@ConfigItem(keyName = PREVIEW_UPDATE, name = "Preview update notice",
+		description = "Shows the plugin update chat messages (a simulated update from v1.2.3, and one with no "
+			+ "recorded version). The real installed-version record is not read or changed. Unticks itself.",
+		position = 9)
+	default boolean previewUpdateNotice()
+	{
+		return false;
+	}
+
+	@ConfigItem(keyName = PREVIEW_WELCOME, name = "Preview welcome message",
+		description = "Shows the first-time welcome chat messages. The real installed-version record is not "
+			+ "read or changed. Unticks itself.",
+		position = 10)
+	default boolean previewWelcomeMessage()
 	{
 		return false;
 	}

@@ -20,6 +20,7 @@ import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
 import net.runelite.client.plugins.PluginManager;
 import net.runelite.client.task.Schedule;
+import net.runelite.client.util.Text;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -46,8 +47,10 @@ public class MembershipCountdownTestModePlugin extends Plugin
 		MembershipCountdownTestModeConfig.START_SCENARIO, MembershipCountdownTestModeConfig.STOP_SCENARIO,
 		MembershipCountdownTestModeConfig.ADVANCE_TEN_MINUTES, MembershipCountdownTestModeConfig.RELOG,
 		MembershipCountdownTestModeConfig.RUN_LIFECYCLE, MembershipCountdownTestModeConfig.RUN_ALL,
-		MembershipCountdownTestModeConfig.STOP_AUTOMATED, MembershipCountdownTestModeConfig.SHOW_REPORT};
-	private static final int MAX_REPORT_CHAT_LINES = 16;
+		MembershipCountdownTestModeConfig.STOP_AUTOMATED, MembershipCountdownTestModeConfig.SHOW_REPORT,
+		MembershipCountdownTestModeConfig.PREVIEW_UPDATE, MembershipCountdownTestModeConfig.PREVIEW_WELCOME};
+	/** Enough for the summary and several failures (five lines each); the client log has the full report. */
+	private static final int MAX_REPORT_CHAT_LINES = 40;
 	/** The latest completed run's report; preferred over the saved copy, which only serves after a restart. */
 	private String latestReport;
 	/** What "Run all scenarios" runs; tests swap in a deliberately failing list. */
@@ -195,6 +198,22 @@ public class MembershipCountdownTestModePlugin extends Plugin
 		if (MembershipCountdownTestModeConfig.SHOW_REPORT.equals(button))
 		{
 			showReport();
+			return;
+		}
+		if (MembershipCountdownTestModeConfig.PREVIEW_UPDATE.equals(button))
+		{
+			// Formatting only: the same messages as a real update, without the real installed-version record.
+			chat("preview: Membership Countdown: " + MembershipCountdownPlugin.updateNotice("1.2.3", true));
+			chat("preview: Membership Countdown: " + MembershipCountdownPlugin.updateNotice(null, true));
+			return;
+		}
+		if (MembershipCountdownTestModeConfig.PREVIEW_WELCOME.equals(button))
+		{
+			// Formatting only: the production lines, without the real installed-version record.
+			for (String line : MembershipCountdownPlugin.welcomeLines())
+			{
+				chat("preview: " + line);
+			}
 			return;
 		}
 		if (MembershipCountdownTestModeConfig.STOP_AUTOMATED.equals(button))
@@ -413,17 +432,33 @@ public class MembershipCountdownTestModePlugin extends Plugin
 			return;
 		}
 		int shown = 0;
-		for (String line : text.split("\n"))
+		for (String raw : text.split("\n"))
 		{
+			String line = raw.trim();
 			boolean wanted = line.startsWith("Membership Countdown") || line.startsWith("Run") || line.startsWith("Scenarios:")
 				|| line.contains(": FAIL") || line.startsWith("Passed checks") || line.startsWith("Failed checks")
-				|| line.startsWith("Execution time") || line.startsWith("Note: setting") || line.contains(" | expected: ");
+				|| line.startsWith("Execution time") || line.startsWith("Note: setting") || line.startsWith("FAIL: ")
+				|| line.startsWith("Check: ") || line.startsWith("Expected: ") || line.startsWith("Actual: ")
+				|| line.startsWith("Simulated time ") || line.startsWith("... and ");
 			if (wanted && shown++ < MAX_REPORT_CHAT_LINES)
 			{
-				chat(line.trim());
+				chat(chatSafe(line));
 			}
 		}
+		if (shown > MAX_REPORT_CHAT_LINES)
+		{
+			chat((shown - MAX_REPORT_CHAT_LINES) + " more report lines are only in the client log.");
+		}
 		chat("full report: the client log (search for 'Automated Test Report').");
+	}
+
+	/**
+	 * A report line as plain chat text: tooltip line breaks become " / ", other markup is removed, and '|' becomes
+	 * '/', since the game hides a message's text before its first '|'.
+	 */
+	static String chatSafe(String line)
+	{
+		return Text.removeTags(line.replace("</br>", " / ").replace("<br>", " / ")).replace('|', '/');
 	}
 
 	/** Applies a running scenario's day-count change once its simulated time has come. */

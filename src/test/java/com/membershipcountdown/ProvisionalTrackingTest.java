@@ -102,8 +102,11 @@ public class ProvisionalTrackingTest extends PluginTestHarness
 
 		advance(Duration.ofSeconds(1));
 		assertEquals("Membership: ~13d 23h 59m 59s", widgetText);
-		assertEquals("Membership Countdown</br>Smart Tracking - Provisional</br>Estimated from membership activation."
-			+ "</br>Live rollovers observed: 0</br>~ = provisional estimate, not a confirmed expiration", tooltip());
+		assertEquals("<col=ff981f>Membership Countdown v1.3.0</col></br></br>Mode: Smart Tracking</br>Status: Provisional"
+			+ "</br></br>Estimated expiration:</br>15 Mar 2030, 10:02 (UTC)"
+			+ "</br></br>Next expected day change:</br>2 Mar 2030, 10:02 (UTC)"
+			+ "</br></br>Learning progress: 0 of 2</br>Based on Bond or membership activation."
+			+ "</br>~ Provisional, not a confirmed expiration</br>Day changes seen live: 0", tooltip());
 	}
 
 	@Test
@@ -220,7 +223,7 @@ public class ProvisionalTrackingTest extends PluginTestHarness
 		serverSetsDays(13);
 		assertEquals(ACTIVATION + 5 * 3600 + 13 * 86400L, savedSmart(A).estimatedExpiry());
 		assertEquals("Membership: ~13d 0h 0m", widgetText);
-		assertTrue(tooltip().contains("re-anchored to a live rollover"));
+		assertTrue(tooltip().contains("re-anchored to a day change"));
 
 		advance(DAY); // second rollover at the same, corrected time
 		serverSetsDays(12);

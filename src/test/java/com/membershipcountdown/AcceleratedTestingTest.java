@@ -186,8 +186,8 @@ public class AcceleratedTestingTest extends PluginTestHarness
 		String text = report.format();
 		assertFalse(report.allPassed());
 		assertTrue(text, text.contains("- Deliberately wrong: FAIL"));
-		assertTrue(text, text.contains("Deliberately wrong | confidence | expected: ESTIMATED | actual: LEARNING"));
-		assertTrue(text, text.contains("simulated time 2030-03-01T10:01:00Z (+60 s)"));
+		assertTrue(text, text.contains("FAIL: Deliberately wrong\n    Check: confidence\n    Expected: ESTIMATED\n    Actual: LEARNING\n"));
+		assertTrue(text, text.contains("Simulated time 2030-03-01T10:01:00Z (+60 s)"));
 		assertTrue(text, text.contains("status SMART_LEARNING"));
 		assertTrue(text, text.contains("simulated days 14"));
 		assertTrue(text, text.contains("java.lang.IllegalStateException: boom"));
@@ -362,9 +362,9 @@ public class AcceleratedTestingTest extends PluginTestHarness
 		TestReport report = run(Collections.singletonList(s));
 		String text = report.format();
 		assertEquals(text, 2, report.failed());
-		assertTrue(text, text.contains("raw display | expected: a countdown | actual: TEST MODE: 14 days left"));
-		assertTrue(text, text.contains("countdown (setting 'showEstimate' off: whole days) | expected: TEST MODE: 13 days left"
-			+ " | actual: TEST MODE: 14 days left"));
+		assertTrue(text, text.contains("Check: raw display\n    Expected: a countdown\n    Actual: TEST MODE: 14 days left"));
+		assertTrue(text, text.contains("Check: countdown (setting 'showEstimate' off: whole days)\n    Expected: TEST MODE: 13 days left"
+			+ "\n    Actual: TEST MODE: 14 days left"));
 	}
 
 	@Test
@@ -376,7 +376,7 @@ public class AcceleratedTestingTest extends PluginTestHarness
 		config.put(G + ".notifyOutdated", "false");
 		String text = run(Collections.singletonList(AcceleratedScenarios.e())).format();
 		assertTrue(text, text.matches("(?s)Membership Countdown - Automated Test Report\nRun: \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d"
-			+ " \\(local time\\), plugin version 1\\.2\\.3\nScenarios: 1 \\(1 passed, 0 failed\\)\nSettings: showEstimate=on "
+			+ " \\(local time\\), plugin version " + java.util.regex.Pattern.quote(TestReport.PLUGIN_VERSION) + "\nScenarios: 1 \\(1 passed, 0 failed\\)\nSettings: showEstimate=on "
 			+ "validateMembership=on warningsEnabled=on notifyThreeDays=on notifyTwentyFourHours=on notifyExtension=on "
 			+ "notifyLikelyExpired=on notifyOutdated=off\nNote: setting 'notifyOutdated' is off.*"));
 		assertFalse("no character key in the report", text.contains(A));

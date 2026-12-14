@@ -24,7 +24,12 @@ No overlay is added: the plugin edits the existing Account tab text, keeping the
 - **Notifications** for low membership, extensions and renewals, and when membership has likely expired.
 - **Expiration states:** *Likely expired* when the estimate has passed, *Expired* once the game confirms it.
 - **Per-character tracking:** every character has its own mode, settings and learned data.
-- **Status tooltip:** hover the membership line to see what the plugin is doing.
+- **Detailed tooltip:** hover the membership line to see the plugin version, mode, status, the estimated
+  expiration and next expected day change (Smart Tracking), learning progress, or your entered expiration (Manual).
+- **Flexible Manual entry:** `HH:mm` or `HH:mm:ss`, any time zone, and clear messages that name the field to fix.
+- **Information section:** the installed version, a link to the project page and a bug-report link that shows a
+  privacy-safe summary in chat.
+- **One-time messages:** a short welcome for new installations and a notice after the plugin is updated.
 
 ## Tracking modes
 
@@ -41,18 +46,18 @@ countdown such as `Membership: ~10d 19h 34m`. The `~` always marks the value as 
 - **Provisional estimate after the first day change:** as soon as one day change is observed **live** (while you
   stay logged in, without logging out or switching worlds, at least two minutes into the session), the countdown
   starts: the time of that change plus the days the game reported right after it, e.g. `Membership: ~12d 23h 59m`.
-  Tooltip: *Smart Tracking - Provisional* / *Estimated from first rollover.* / *Live rollovers observed: 1*. A day
+  Tooltip: *Status: Provisional* / *Learning progress: 1 of 2* / *Based on the first observed day change.* A day
   change observed live by version 1.2.2 is reused automatically after updating.
 - **Estimated after two:** a second live day change at the same time of day (within 5 minutes) on a later day makes
   it a normal *Estimated* countdown. If a newer live day change happens at a different time of day, the estimate is
-  re-anchored to the newer one and stays *Provisional* (*Re-anchored to the latest rollover*); it is never promoted
-  on inconsistent data.
+  re-anchored to the newer one and stays *Provisional* (*Re-anchored to the latest day change*); it is never
+  promoted on inconsistent data.
 - **Provisional estimate after activation:** when you redeem a Bond on a character that has had no membership
   for at least two minutes of the session, the game confirms it in chat ("You've gained 14 days of membership.")
   but keeps showing *None* until you log out and back in. The plugin remembers the time of that message (tooltip:
-  *Membership activation pending - log out and back in to apply*). After the relog, if the game's days agree with
-  it, the countdown starts from the **redemption time**, e.g. `Membership: ~13d 23h 57m`, and the tooltip reads
-  *Smart Tracking - Provisional* / *Estimated from membership activation.* If membership days ever appear while
+  *Membership activation pending* / *Log out and back in to apply it.*). After the relog, if the game's days agree
+  with it, the countdown starts from the **redemption time**, e.g. `Membership: ~13d 23h 57m`, and the tooltip reads
+  *Status: Provisional* / *Based on Bond or membership activation.* If membership days ever appear while
   you stay logged in, that moment is used instead. This is a guess, not a confirmed expiration: it assumes the day
   counter ticks down at the time of day you redeemed, which has not been verified.
   - Only the game's own messages count (game messages without a sender); player chat is ignored. The login
@@ -64,7 +69,7 @@ countdown such as `Membership: ~10d 19h 34m`. The `~` always marks the value as 
     *Estimated* countdown.
   - If the game disagrees (the counter drops earlier, or not within 10 minutes of the predicted time), the
     provisional estimate is dropped and whole days are shown while learning continues. The tooltip says why
-    (*Previous estimate dropped: ...* / *Waiting for a live rollover.*). The original activation time is kept as
+    (*Previous estimate dropped: ...* / *Waiting for a live day change.*). The original activation time is kept as
     history but never used again automatically.
   - A provisional estimate never shows *Likely expired* and cannot by itself mark membership as *Expired*; at its
     end it shows the game's remaining days until the game itself reports 0. A 0-day value that the game reports
@@ -87,9 +92,64 @@ countdown such as `Membership: ~10d 19h 34m`. The `~` always marks the value as 
   character switches and client restarts, and for any length of time. The countdown accounts for the real time that
   passed meanwhile; day changes that happened while the plugin was off are not counted as live observations.
 
+#### Smart Tracking states
+
+| Status | Meaning |
+|---|---|
+| Learning | No usable day change seen live yet. Whole days are shown. |
+| Provisional | A first estimate exists (from one live day change or a Bond/membership activation) but is not yet confirmed. |
+| Estimated | The plugin's confidence requirement is met: the two most recent live day changes happened at the same time of day. The expiration is still an estimate, not a time confirmed by the game. |
+| Insufficient data | The game disagreed with the estimate (for example, a predicted day change did not happen). Whole days are shown until a new live day change is seen. |
+| Likely expired | The estimate has passed but the game still reports a day. This is not a confirmed expiry. |
+| Membership expired | The game confirmed that membership ended (it reported 0 days in a settled session). |
+| Membership activation pending | A Bond was redeemed; the game shows the new days only after you log out and back in. |
+
+#### Learning progress
+The tooltip shows **Learning progress: 0, 1 or 2 of 2**: how many of the most recent live day changes happened at
+the same time of day. Two make the estimate *Estimated*; after a dropped estimate it shows *on hold* until the next
+live day change. It also shows **Day changes seen live**, the total number
+of trusted day changes kept for the current membership. The total can be higher than the progress (for example
+after a day change at a different time of day re-anchored the estimate); only the consistent ones count toward
+confidence.
+
 ### Manual
 A countdown to an expiration date, time and time zone that you enter yourself, for example from your Jagex account
-page. Optionally, it checks your entry against the game's remaining days and tells you if they disagree.
+page. Use Manual if you know your exact expiration time and want a precise countdown to it.
+
+- **Date:** `YYYY-MM-DD`, for example `2027-02-17`. Impossible dates such as `2027-02-30` are rejected, never adjusted.
+- **Time:** 24-hour `HH:mm` or `HH:mm:ss`, for example `18:30` or `18:30:00`. Without seconds, `:00` is used, so
+  `18:30` and `18:30:00` mean exactly the same time. Values saved by earlier versions keep their meaning.
+- **Time zone:** `UTC`, a region such as `Europe/Helsinki` or `America/New_York`, or a fixed offset such as
+  `+02:00`. An empty time zone means UTC. Regions follow daylight saving time; fixed offsets do not.
+- **Daylight saving:** a time that does not exist because the clocks jump forward is rejected with an explanation.
+  A time that happens twice because the clocks go back uses the earlier of the two.
+- **Local time zone suggestion:** when you first set up Manual mode on a character that has never had a time zone
+  saved, a chat message names your computer's time zone (for example `Europe/Helsinki`) once. It is only a
+  suggestion; the plugin never changes your time zone.
+- **Feedback:** after you change a Manual field, a chat message names the field that needs attention (missing or
+  invalid date, missing or invalid time, invalid time zone) or confirms the expiration was saved. The tooltip shows
+  *Missing expiration* or *Invalid expiration* with the reason.
+- **Check against game days** (on by default) compares a valid entry with the game's remaining days. If they clearly
+  disagree, the game's own membership text is shown and the tooltip says *Expiration may be outdated*. This means
+  your entry may be out of date, not that it is badly formatted.
+
+## Account tab tooltip
+
+Hover the membership line in the Account tab to see:
+
+- the plugin version (*Membership Countdown v1.3.0*) and, while TEST MODE is used in development, a TEST MODE line;
+- the tracking mode and status;
+- **Smart Tracking:** the *Estimated expiration* and the *Next expected day change* as dates and times in your
+  computer's time zone, with the UTC offset at that moment (for example `23 Dec 2026, 21:00 (UTC+02:00)`), so daylight
+  saving is taken into account; learning progress and day changes seen live; and `~ Estimated time, not exact`. If a
+  predicted day change is due but the game has not updated yet, it says *Day change expected at ...* /
+  *Waiting for the game to update.* No times are shown while learning, after an estimate was dropped, or when the
+  estimate does not currently match the game;
+- **with Show estimated countdown off:** the status and learning progress, and a note that the Account tab shows the
+  game's days. No estimated times are shown;
+- **Manual:** the entered expiration and time zone, and your local time when your time zone differs, or the reason
+  the entry cannot be used;
+- **Automatic:** the game's remaining days.
 
 ## Accuracy and limitations
 
@@ -121,36 +181,87 @@ page. Optionally, it checks your entry against the game's remaining days and tel
   a copy, says so in the tooltip and starts learning again. An older version may still overwrite newer data; going
   back to an older version is not supported.
 - A wrong estimate can show *Likely expired* for up to 10 minutes before the plugin falls back to whole days.
-- Manual mode is exactly as accurate as the time you enter.
+- Smart Tracking needs live day changes: it reaches *Estimated* only after two consistent ones, so a new character
+  shows whole days at first. Its accuracy has not yet been verified across a complete real membership period
+  ending in expiry.
+- Manual mode is exactly as accurate as the time you enter. Typing `UTC` when no time zone was ever saved is the
+  same as leaving the default, so the one-time local time zone suggestion may still appear.
+- RuneLite's settings panel may keep showing an action tick box (such as *Open GitHub page*) as ticked after it ran.
+  Close and reopen the plugin settings to see it cleared.
 - After a membership expires, you may be able to stay on your current members' world for a while; this has not been
   tested beyond a few seconds.
 
 ## Installation
 
-**Plugin Hub publication is pending.** Once Membership Countdown is available on the RuneLite Plugin Hub:
+Membership Countdown is available on the RuneLite Plugin Hub:
 
 1. Open RuneLite and click the **Plugin Hub** button (the plug icon) in the configuration panel.
 2. Search for **Membership Countdown** and click **Install**.
 
-Until then, the plugin can only be run from source (see *Development*).
+New versions are delivered through the Plugin Hub after review, so a version described here may reach the Plugin
+Hub a little later. The plugin can also be run from source (see *Development*).
 
 ## Configuration
 
-Open the plugin's settings (wrench icon → *Membership Countdown*). **Log in first:** the settings in the
-*Membership* section belong to the character that is currently logged in.
+Open the plugin's settings (wrench icon → *Membership Countdown*). **Log in first:** *Tracking mode* and the
+*Manual Settings* fields belong to the character that is currently logged in. All other settings are shared
+preferences for every character in the current RuneLite settings profile. Hover a setting to read its description.
 
-| Section | Setting | Description |
-|---|---|---|
-| Membership (per character) | Tracking mode | Automatic, Smart Tracking or Manual |
-| | Expiration date / time / Time zone | Manual mode only: `YYYY-MM-DD`, 24-hour `HH:mm:ss`, and `UTC`, a region such as `Europe/London`, or an offset such as `+02:00` |
-| Smart Tracking | Reset learned observations | Deletes the learned data of the current character |
-| Display | Show seconds (Manual) | Seconds in the Manual countdown |
-| | Show seconds (Smart Tracking) | Seconds in the estimate (off by default) |
-| | Dynamic colors | Yellow/red warning colours on the remaining time only |
-| | Show Smart estimate (~) | Off shows whole days only in Smart Tracking |
-| | Validate manual expiration | Compares a Manual entry with the game's days |
-| | Membership layout | Single line or two lines |
-| Notifications | (several) | 3 days, 24 hours / 1 day, 1 hour (Manual only), membership extended or renewed, manual info may be outdated, membership likely expired |
+| Section | Setting | Default | Description |
+|---|---|---|---|
+| Membership Tracking | Tracking mode | Automatic | Automatic, Smart Tracking or Manual. Saved per character. |
+| Manual Settings | Expiration date | empty | `YYYY-MM-DD`. Saved per character. |
+| | Expiration time | empty | Required: 24-hour `HH:mm` or `HH:mm:ss`. Saved per character. |
+| | Time zone | UTC | `UTC`, a region such as `Europe/Helsinki`, or an offset such as `+02:00`. Saved per character. |
+| | Check against game days | on | Shows the game's text instead of your countdown if your entry clearly conflicts with the game's days. |
+| Smart Tracking | Show estimated countdown | on | Off shows whole game days and disables *Likely expired*. Learning continues and learned data is kept. |
+| Appearance | Display layout | Single line | Single line, or `Membership:` above the time (falls back to one line if two do not fit). |
+| | Seconds (Manual) | on | Seconds in the Manual countdown if the line fits. |
+| | Seconds (Smart) | off | Seconds in Smart estimates; display precision only. |
+| | Dynamic colors | on | Yellow at 3 days or less; red under 24 hours (or 1 game day) and when expired or likely expired. |
+| Notifications | Enable notifications | on | Master switch for every notification below. |
+| | 3 days remaining | on | Once at 3 days left (Manual: your expiration; Automatic and Smart: the game's days). |
+| | 1 day remaining | on | Manual: once at 24 hours left. Automatic and Smart: once when the game reports 1 day. |
+| | 1 hour left (Manual) | on | Once at 1 hour before your entered expiration. |
+| | Membership extended | on | Each time the game's membership days go up, including a renewal. |
+| | Manual data mismatch | on | Once when the game's days conflict with your Manual expiration. Requires *Check against game days*. |
+| | Likely expired (Smart) | on | Once when an estimate passes while the game still reports days. Requires *Show estimated countdown*. |
+| | Plugin update notification | on | A chat message once when the plugin is updated (see below). |
+| Advanced (collapsed) | Reset learned observations | off | Deletes the logged-in character's learned Smart Tracking data, after a confirmation. |
+| Information (collapsed) | Open GitHub page | off | Opens this project's GitHub page. |
+| | Report a bug | off | Opens GitHub Issues and shows a privacy-safe summary in chat. |
+
+The *Information* section's title shows the installed version, for example *Information – v1.3.0*.
+
+### Resetting
+- **RuneLite's general *Reset* button** (at the bottom of the plugin's settings) restores the shared preferences to
+  their defaults. It keeps each character's tracking mode and Manual expiration, and it does not delete learned
+  Smart Tracking observations or Bond activation data.
+- **Reset learned observations** (Advanced) asks for confirmation first. It deletes only the logged-in character's
+  learned day changes and Bond activation data, and cannot be undone; Smart Tracking then shows whole days until it
+  learns again. If the character changes before the reset runs, nothing is deleted. It unticks itself.
+
+### Notifications and chat messages
+- Membership notifications are delivered by RuneLite. **RuneLite's own *Notifications* settings** (wrench →
+  RuneLite → Notifications) decide whether you see them. With tray notifications, game message notifications and
+  "send notifications when focused" all off, a notification sent while you look at the game is not visible.
+  Turn on *Game message notification* to also get them in the chat box.
+- **Plugin update notification:** after the plugin is updated, a chat message says so once, for example
+  `Updated from v1.2.3 to v1.3.0! Check GitHub for what's new.` (or `Updated to v1.3.0!` when the previous version
+  is unknown). It compares the installed version with the version recorded on this computer: it does not check
+  GitHub, download or install anything, or make network requests. It respects *Enable notifications*, and is shown
+  once per installed version in each RuneLite settings profile.
+- **Welcome message:** a new installation gets a short introduction to the three tracking modes in chat, once,
+  after the first login. Existing installations get the update notice or nothing instead. It respects *Enable
+  notifications*; if that is off, the welcome is skipped for good.
+
+### Information
+- **Open GitHub page** opens this project's page in your browser.
+- **Report a bug** opens the project's GitHub Issues page and, while you are logged in, shows a short diagnostic
+  summary in chat: plugin version, TEST MODE state, tracking mode, status and (for Smart Tracking) the number of
+  learned day changes. It contains no names, account identifiers, dates or times. It is only shown to you; nothing is
+  sent automatically, and you choose what to include in a report.
+- These pages open only when you tick the action yourself.
 
 Notes:
 - The RuneLite settings panel does not redraw itself. After switching characters, close and reopen the plugin's
@@ -159,15 +270,13 @@ Notes:
 - Tracking mode and Manual expiration can only be changed while logged in. A change made at the login screen is
   undone, and a chat message explains this at the next login.
 - Switching RuneLite settings profiles does not change a character's tracking mode or Manual expiration; those
-  belong to the character, not to the settings profile. Settings events for other characters are ignored. This has
-  been tested with simulated profile switches only.
-- **Notifications are delivered by RuneLite.** RuneLite's own *Notifications* settings (wrench → RuneLite →
-  Notifications) decide whether you see them. With tray notifications, game message notifications and
-  "send notifications when focused" all off, a notification sent while you look at the game is not visible.
-  Turn on *Game message notification* to also get them in the chat box.
+  belong to the character, not to the settings profile. Settings events for other characters are ignored.
 - **Two-line layout:** the Account tab has little vertical space above the *Open Store* button, so two lines use
   tighter line spacing than the game. If they do not fit, a single line is shown. The original layout is restored
   when you switch back or disable the plugin.
+- If a version record is missing (for example in a RuneLite settings profile never used with 1.3.0) and the first
+  character you log in with has never been tracked by this plugin, an existing installation is treated as new and
+  shows the welcome instead of the update notice.
 
 ## Per-character data and privacy
 
@@ -176,9 +285,14 @@ Notes:
   confirmed. Characters never share data, and character names are not used as identifiers.
 - The plugin only **reads** membership values that the game sends to the client (the remaining days and the member
   flag); it never changes game state.
-- **The plugin makes no network requests** and uses no external services. Its data is saved by RuneLite like any
-  other plugin setting: if you use a RuneLite account, RuneLite may sync your plugin settings, including this
-  plugin's stored tracking data, to RuneLite's servers. Without a RuneLite account it stays on your computer.
+- **The plugin makes no network requests** and uses no external services, telemetry or analytics. It does not check
+  for updates online. Its data is saved by RuneLite like any other plugin setting: if you use a RuneLite account,
+  RuneLite may sync your plugin settings, including this plugin's stored tracking data, to RuneLite's servers.
+  Without a RuneLite account it stays on your computer.
+- Your browser is opened only when you tick *Open GitHub page* or *Report a bug*, and only to this project's fixed
+  GitHub pages. The bug-report summary is shown in your chat and never uploaded.
+- Besides per-character data, the plugin stores the last installed version (to show the update notice once) in the
+  settings profile, and per character whether the time zone suggestion was shown.
 - Diagnostic messages are written to the RuneLite log only at debug level (see *Development*) and never include
   names, account identifiers or credentials.
 
@@ -233,9 +347,12 @@ event to the next), then tick:
   connection, a genuine expiry and renewal, profile-switch and other characters' settings events, a prolonged 0, an
   Estimated mismatch, unreadable saved data and Manual dates against a confirmed or temporary 0. Turning the plugin off and on and restarting the client are
   simulated with the plugin's own start-up code; they are not real RuneLite restarts. At Instant speed the whole run takes well under a second.
+- *Preview update notice* and *Preview welcome message* show those chat messages for review without reading or
+  changing the real installed-version record.
 - *Stop automated testing* - stops safely. Turning off TEST MODE or accelerated testing, or logging out, also stops it.
-- *Show last test report* - writes the latest run's summary, failed scenarios and failed checks (expected and
-  actual values) to the chat. The full report is in the client log. The report is kept by the plugin and is not a
+- *Show last test report* - writes the latest run's summary, failed scenarios and failed checks to the chat, one
+  field per line (*FAIL*, *Check*, *Expected*, *Actual*, then the simulated time, status, confidence and days), as
+  plain text. The full report is in the client log. The report is kept by the plugin and is not a
   settings field, so an open settings panel can no longer replace it with an older one; after a client restart the
   last saved report is shown.
 
@@ -272,6 +389,27 @@ src/test/java/com/membershipcountdown/   unit tests, simulations, TEST MODE, dev
 
 ## Changelog
 
+- **1.3.0 – User Experience Update** (not yet released):
+  - *Settings and usability:* redesigned settings panel with seven sections (Membership Tracking, Manual
+    Settings, Smart Tracking, Appearance, Notifications, Advanced, Information); clearer setting names; short
+    descriptions on several lines; Advanced and Information collapsed by default; a one-time welcome message for new
+    installations.
+  - *Account tooltip:* redesigned, with the plugin version, mode and status, clearer status explanations, the
+    estimated expiration and next expected day change in your local time zone, learning progress (0-2 of 2) and day
+    changes seen live. Only the presentation changed: the Smart Tracking estimate is calculated as before.
+  - *Manual mode:* times as `HH:mm` or `HH:mm:ss`; a one-time local time zone suggestion; stricter validation
+    with messages that name the field to fix; the tooltip explains a missing or invalid entry.
+  - *Information and notifications:* links to the GitHub page and to GitHub Issues; a privacy-safe diagnostic
+    summary for bug reports, shown only in your chat; a one-time notice after the plugin is updated (new *Plugin
+    update notification* setting).
+  - *Safety and fixes:* *Reset learned observations* now asks for confirmation and only resets the character it was
+    confirmed for; RuneLite's general *Reset* no longer overwrites a character's tracking mode and Manual expiration
+    (previously a Manual character could be switched to Automatic and lose its entered expiration); setting
+    changes made just before a character switch are saved for the character they were made for; TEST MODE
+    data can no longer receive a real character's settings or resets; the update notice uses the correct RuneLite
+    settings profile when profiles are switched before logging in.
+  - Developer-only TEST MODE: previews of the update and welcome messages, and a test report that stays readable in
+    the game's chat.
 - **1.2.3:**
   - Smart Tracking shows a *Provisional* countdown after the first day change it sees live, and becomes
     *Estimated* after two consistent ones. Day changes learned by 1.2.2 are reused.

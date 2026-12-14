@@ -150,7 +150,7 @@ final class AcceleratedScenarios
 			.at(ACT + 1, "counting down", c ->
 			{
 				c.countdown(14 * DAY - 1);
-				c.tooltipContains("Smart Tracking - Provisional");
+				c.tooltipContains("Status: Provisional");
 				c.notified("", 0);
 			})
 			.build();
@@ -224,7 +224,7 @@ final class AcceleratedScenarios
 				c.activation(S + redeemed);
 				c.countdown(14 * DAY - 169);
 				c.pending(null);
-				c.tooltipContains("Estimated from membership activation.");
+				c.tooltipContains("Based on Bond or membership activation.");
 			})
 			.at(firstDrop, "11-12. first rollover re-anchors", c ->
 			{
@@ -233,7 +233,7 @@ final class AcceleratedScenarios
 				c.accepted(1);
 				c.expiry(S + firstDrop + 13 * DAY);
 				c.countdown(13 * DAY);
-				c.tooltipContains("re-anchored to a live rollover");
+				c.tooltipContains("re-anchored to a day change");
 			})
 			.at(firstDrop + DAY, "13-14. second rollover: Estimated", c ->
 			{
@@ -359,7 +359,7 @@ final class AcceleratedScenarios
 				c.accepted(2);
 				c.confidence(Confidence.PROVISIONAL);
 				c.countdown(4 * DAY);
-				c.tooltipContains("Re-anchored to the latest rollover");
+				c.tooltipContains("Re-anchored to the latest day change");
 			})
 			.build();
 	}
@@ -500,7 +500,7 @@ final class AcceleratedScenarios
 				c.confidence(Confidence.LEARNING);
 				c.observations(0);
 				c.line("14 days left");
-				c.tooltipContains("Smart Tracking - Learning");
+				c.tooltipContains("Status: Learning");
 				c.notified("Membership renewed", 1);
 			})
 			.build();
@@ -566,7 +566,7 @@ final class AcceleratedScenarios
 		c.confidence(Confidence.PROVISIONAL);
 		c.activation(S + 240);
 		c.countdown(S + 240 + 14 * DAY - c.now());
-		c.tooltipContains("Estimated from membership activation.");
+		c.tooltipContains("Based on Bond or membership activation.");
 		c.notified("", 0);
 	}
 
@@ -653,9 +653,9 @@ final class AcceleratedScenarios
 				c.confidence(Confidence.PROVISIONAL);
 				c.countdown(13 * DAY);
 				c.expiry(S + 600 + 13 * DAY);
-				c.tooltipContains("Smart Tracking - Provisional");
-				c.tooltipContains("Estimated from first rollover.");
-				c.tooltipContains("Live rollovers observed: 1");
+				c.tooltipContains("Status: Provisional");
+				c.tooltipContains("Based on the first observed day change.");
+				c.tooltipContains("Day changes seen live: 1");
 			})
 			.at(600 + 6 * HOUR, "time passes", c -> c.countdown(13 * DAY - 6 * HOUR))
 			.at(600 + DAY + 60, "second rollover at the same time", c ->
@@ -663,8 +663,8 @@ final class AcceleratedScenarios
 				c.setDays(12);
 				c.confidence(Confidence.ESTIMATED);
 				c.countdown(12 * DAY);
-				c.tooltipContains("Smart Tracking - Estimated");
-				c.tooltipContains("Live rollovers observed: 2");
+				c.tooltipContains("Status: Estimated");
+				c.tooltipContains("Day changes seen live: 2");
 			})
 			.build();
 	}
@@ -684,14 +684,14 @@ final class AcceleratedScenarios
 				c.confidence(Confidence.INSUFFICIENT_DATA);
 				c.line("13 days left");
 				c.accepted(1);
-				c.tooltipContains("Previous estimate dropped: a predicted rollover did not happen.");
+				c.tooltipContains("Previous estimate dropped:</br>A predicted rollover did not happen.");
 			})
 			.at(600 + DAY + 3 * HOUR, "a later live rollover re-anchors", c ->
 			{
 				c.setDays(12);
 				c.confidence(Confidence.PROVISIONAL);
 				c.countdown(12 * DAY);
-				c.tooltipContains("Re-anchored to the latest rollover");
+				c.tooltipContains("Re-anchored to the latest day change");
 			})
 			.build();
 	}
@@ -706,7 +706,7 @@ final class AcceleratedScenarios
 				c.confidence(Confidence.PROVISIONAL);
 				c.countdown(13 * DAY - 2 * HOUR);
 				c.accepted(1);
-				c.tooltipContains("Estimated from first rollover.");
+				c.tooltipContains("Based on the first observed day change.");
 			})
 			.build();
 	}
@@ -728,7 +728,7 @@ final class AcceleratedScenarios
 				c.setDays(13);
 				c.confidence(Confidence.PROVISIONAL);
 				c.countdown(13 * DAY); // re-anchored: rollover + 13 days
-				c.tooltipContains("Estimated from membership activation, re-anchored to a live rollover.");
+				c.tooltipContains("Based on activation, re-anchored to a day change.");
 			})
 			.build();
 	}
@@ -893,7 +893,7 @@ final class AcceleratedScenarios
 				c.status(TrackingStatus.SMART_INSUFFICIENT_DATA);
 				c.line("10 days left");
 				c.accepted(2);
-				c.tooltipContains("Previous estimate dropped: the game's day count did not match it.");
+				c.tooltipContains("Previous estimate dropped:</br>The game's day count did not match it.");
 			})
 			.at(3 * HOUR, "a live rollover recovers", c ->
 			{

@@ -182,6 +182,12 @@ abstract class PluginTestHarness
 			}
 
 			@Override
+			public boolean notifyPluginUpdate()
+			{
+				return flag("notifyPluginUpdate", true);
+			}
+
+			@Override
 			public boolean validateMembership()
 			{
 				return flag("validateMembership", true);
@@ -250,6 +256,21 @@ abstract class PluginTestHarness
 
 	/** True while a settings change comes from the user (RuneLite: the Swing thread of the config panel). */
 	boolean userEditing;
+	/** The Swing event being dispatched: a new one for each user action. */
+	Object swingEvent;
+	/** Pages the plugin asked RuneLite's LinkBrowser to open (no browser is started in tests). */
+	final java.util.List<String> openedLinks = new java.util.ArrayList<>();
+	/** Tasks posted with SwingUtilities.invokeLater; they run after the user action's Swing event ends. */
+	final java.util.ArrayDeque<Runnable> swingQueue = new java.util.ArrayDeque<>();
+
+	/** The Swing thread finishes the current event and runs what was posted for later. */
+	void runSwingQueue()
+	{
+		while (!swingQueue.isEmpty())
+		{
+			swingQueue.poll().run();
+		}
+	}
 
 	/** A new plugin object as RuneLite creates it at client start, not yet started. */
 	MembershipCountdownPlugin newPluginObject()
@@ -257,6 +278,10 @@ abstract class PluginTestHarness
 		MembershipCountdownPlugin p = injector.getInstance(MembershipCountdownPlugin.class);
 		p.clock = clock;
 		p.userEditThread = () -> userEditing;
+		p.swingDispatch = () -> userEditing ? swingEvent : null;
+		p.swingLater = swingQueue::add;
+		p.linkBrowser = openedLinks::add;
+		p.localZone = () -> java.time.ZoneOffset.UTC; // tooltip times independent of the machine's time zone
 		return p;
 	}
 
@@ -329,9 +354,24 @@ abstract class PluginTestHarness
 		}
 		else
 		{
-			task.run();
+			onClientThread(task);
 		}
 		return null;
+	}
+
+	/** Client-thread work is never a user edit, even when it runs in the middle of a simulated Swing action. */
+	private void onClientThread(Runnable task)
+	{
+		boolean wasEditing = userEditing;
+		userEditing = false;
+		try
+		{
+			task.run();
+		}
+		finally
+		{
+			userEditing = wasEditing;
+		}
 	}
 
 	/** Runs the queued client-thread tasks in order (including any they queue). */
@@ -339,7 +379,7 @@ abstract class PluginTestHarness
 	{
 		while (!clientThreadQueue.isEmpty())
 		{
-			clientThreadQueue.poll().run();
+			onClientThread(clientThreadQueue.poll());
 		}
 	}
 
@@ -511,6 +551,7 @@ abstract class PluginTestHarness
 	/** What the settings panel does when the user picks another value. */
 	void userSelects(String key, String value)
 	{
+		swingEvent = new Object();
 		userEditing = true;
 		try
 		{
@@ -520,6 +561,101 @@ abstract class PluginTestHarness
 		{
 			userEditing = false;
 		}
+		runSwingQueue();
+	}
+
+	/**
+	 * RuneLite's general Reset button after "Yes" ({@code ConfigPanel}, client 1.13.x): on the Swing thread
+	 * and in one event dispatch, {@code ConfigManager.setDefaultConfiguration(config, true)} writes every
+	 * setting whose panel value differs from its default (an empty default removes the value), each posting
+	 * ConfigChanged at once, then calls {@code Plugin.resetConfiguration()}.
+	 *
+	 * @param clientThreadBetweenWrites run queued client-thread tasks after every write, as the client thread
+	 *                                  may do while the Swing thread is still posting the reset's changes
+	 */
+	void generalReset(boolean clientThreadBetweenWrites)
+	{
+		generalReset(clientThreadBetweenWrites, false);
+	}
+
+	/**
+	 * @param swingTasksBetweenWrites also run tasks posted for later on the Swing thread after every write, as if
+	 *                                another handler pumped Swing events during the Reset (exercises the fallback)
+	 */
+	void generalReset(boolean clientThreadBetweenWrites, boolean swingTasksBetweenWrites)
+	{
+		swingEvent = new Object();
+		userEditing = true;
+		try
+		{
+			for (java.lang.reflect.Method m : MembershipCountdownConfig.class.getDeclaredMethods())
+			{
+				net.runelite.client.config.ConfigItem item = m.getAnnotation(net.runelite.client.config.ConfigItem.class);
+				if (item == null)
+				{
+					continue;
+				}
+				Object def = configDefault(m);
+				String defaultValue = def instanceof Enum ? ((Enum<?>) def).name() : String.valueOf(def);
+				String current = config.get(G + "." + item.keyName());
+				if (java.util.Objects.equals(current, defaultValue)
+					|| (com.google.common.base.Strings.isNullOrEmpty(current) && defaultValue.isEmpty()))
+				{
+					continue;
+				}
+				write(null, G, item.keyName(), defaultValue.isEmpty() ? null : defaultValue);
+				if (swingTasksBetweenWrites)
+				{
+					runSwingQueue();
+				}
+				if (clientThreadBetweenWrites)
+				{
+					runClientThread();
+				}
+			}
+			if (pluginEnabled)
+			{
+				plugin.resetConfiguration();
+			}
+		}
+		finally
+		{
+			userEditing = false;
+		}
+		runSwingQueue();
+	}
+
+	static Object configDefault(java.lang.reflect.Method m)
+	{
+		try
+		{
+			Class<MembershipCountdownConfig> c = MembershipCountdownConfig.class;
+			return java.lang.invoke.MethodHandles.privateLookupIn(c, java.lang.invoke.MethodHandles.lookup())
+				.unreflectSpecial(m, c).invoke(new MembershipCountdownConfig() { });
+		}
+		catch (Throwable e)
+		{
+			throw new AssertionError(e);
+		}
+	}
+
+	String panel(String key)
+	{
+		return config.get(G + "." + key);
+	}
+
+	/** Every saved real per-character value (RuneScape-profile keys, not TEST MODE data) of {@code profile}. */
+	Map<String, String> characterData(String profile)
+	{
+		Map<String, String> data = new java.util.TreeMap<>();
+		config.forEach((k, v) ->
+		{
+			if (k.startsWith(profile + "." + G + "."))
+			{
+				data.put(k, v);
+			}
+		});
+		return data;
 	}
 
 	boolean showsManualCountdown()

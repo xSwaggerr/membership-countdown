@@ -113,7 +113,7 @@ public class PendingActivationTest extends PluginTestHarness
 		assertEquals(REDEEMED + ",14", pending(A));
 		advance(Duration.ofSeconds(150)); // the game still reports 0 days
 		assertEquals(NONE, widgetText);
-		assertTrue(tooltip().contains("Membership activation pending - log out and back in to apply"));
+		assertTrue(tooltip().contains("Status: Membership activation pending</br>Log out and back in to apply it."));
 
 		advance(Duration.ofSeconds(19)); // relog 169 s after the redemption
 		relogWith14(A);
@@ -261,8 +261,8 @@ public class PendingActivationTest extends PluginTestHarness
 		assertEquals(Confidence.LEARNING, savedSmart(A).confidence());
 		assertEquals(0, savedSmart(A).getObservations().size());
 		assertEquals("Membership: 14 days left", widgetText);
-		assertEquals("Membership Countdown</br>Smart Tracking - Learning</br>Live rollovers observed: 0"
-			+ "</br>Waiting for a live rollover.", tooltip());
+		assertEquals("<col=ff981f>Membership Countdown v1.3.0</col></br></br>Mode: Smart Tracking</br>Status: Learning"
+			+ "</br></br>Learning progress: 0 of 2</br>Waiting for a live day change.</br>Day changes seen live: 0", tooltip());
 		verify(notifier, times(1)).notify("Membership renewed: the game reports 14 days.");
 	}
 

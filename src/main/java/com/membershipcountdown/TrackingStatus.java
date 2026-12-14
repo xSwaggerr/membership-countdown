@@ -13,6 +13,7 @@ enum TrackingStatus
 	EXPIRED("Membership expired (confirmed by the game)"),
 	MANUAL_CONFIGURED("Manual - Configured"),
 	MANUAL_MISSING("Manual - Missing expiration"),
+	MANUAL_INVALID("Manual - Invalid expiration"),
 	MANUAL_OUTDATED("Manual - Expiration may be outdated"),
 	NO_ACTIVE_MEMBERSHIP("No active membership"),
 	MEMBERSHIP_PENDING("Membership activation pending - log out and back in to apply");

@@ -228,7 +228,8 @@ public class TestModeAcceleratedControlsTest extends PluginTestHarness
 		assertTrue(shown, shown.contains("Scenarios: 2 (1 passed, 1 failed)"));
 		assertTrue(shown, shown.contains("Deliberately failing: FAIL"));
 		assertTrue("failed check with expected and actual values: " + shown,
-			shown.contains("Deliberately failing | display | expected: TEST MODE: 99 days left | actual: TEST MODE: 14 days left"));
+			shown.contains("FAIL: Deliberately failing\n[TEST MODE] Check: display\n[TEST MODE] Expected: TEST MODE: 99 days left"
+				+ "\n[TEST MODE] Actual: TEST MODE: 14 days left"));
 		assertTrue(shown, shown.contains("Failed checks: 1"));
 
 		runAll(AcceleratedScenarios.e(), AcceleratedScenarios.f(), AcceleratedScenarios.g());
@@ -276,12 +277,66 @@ public class TestModeAcceleratedControlsTest extends PluginTestHarness
 		testMode.startUp();
 		String shown = shownReport();
 		assertTrue(shown, shown.contains("Deliberately failing: FAIL"));
-		assertTrue(shown, shown.contains("expected: TEST MODE: 99 days left"));
+		assertTrue(shown, shown.contains("Expected: TEST MODE: 99 days left"));
 	}
 
 	@Test
 	public void noRunYetSaysSo()
 	{
 		assertTrue(shownReport().contains("no automated test has run yet"));
+	}
+
+	@Test
+	public void welcomePreviewShowsTheProductionLinesWithoutTouchingRealState()
+	{
+		String marker = G + "." + MembershipCountdownConfig.INSTALLED_VERSION_KEY;
+		String before = config.get(marker);
+		java.util.Map<String, String> real = characterData(A);
+		org.mockito.Mockito.clearInvocations(client);
+		press(MembershipCountdownTestModeConfig.PREVIEW_WELCOME);
+		runClientThread();
+		org.mockito.ArgumentCaptor<String> text = org.mockito.ArgumentCaptor.forClass(String.class);
+		verify(client, org.mockito.Mockito.atLeastOnce()).addChatMessage(any(), anyString(), text.capture(), any());
+		java.util.List<String> expected = new java.util.ArrayList<>();
+		for (String line : MembershipCountdownPlugin.welcomeLines())
+		{
+			expected.add("[TEST MODE] preview: " + line);
+		}
+		assertEquals(expected, text.getAllValues());
+		assertEquals("real installed-version record untouched", before, config.get(marker));
+		assertEquals(real, characterData(A));
+		assertEquals(null, config.get(TM + "." + MembershipCountdownTestModeConfig.PREVIEW_WELCOME));
+	}
+
+	/** Synthetic failures, only inside this test: one with tooltip markup and a literal '|' in its values. */
+	private static AcceleratedScenario failingWithMarkup()
+	{
+		return AcceleratedScenario.builder("Deliberately failing tooltip")
+			.days(14)
+			.at(10, "tooltip contains 'a | b'", c -> c.tooltipContains("a | b"))
+			.build();
+	}
+
+	@Test
+	public void reportChatHasNoSeparatorsOrMarkupAndKeepsEveryDetail()
+	{
+		String log = runAll(failing(), failingWithMarkup());
+		String shown = shownReport();
+		for (String line : shown.split("\n"))
+		{
+			assertFalse("no '|' in chat: " + line, line.contains("|"));
+			assertFalse("no markup in chat: " + line, line.matches(".*<[^>]*>.*"));
+		}
+		// Each failure, distinguishable, with every detail.
+		assertTrue(shown, shown.contains("[TEST MODE] FAIL: Deliberately failing\n[TEST MODE] Check: display\n"
+			+ "[TEST MODE] Expected: TEST MODE: 99 days left\n[TEST MODE] Actual: TEST MODE: 14 days left\n"));
+		assertTrue(shown, shown.contains("[TEST MODE] FAIL: Deliberately failing tooltip\n[TEST MODE] Check: tooltip contains 'a / b'"));
+		assertTrue(shown, shown.contains("[TEST MODE] Actual: Membership Countdown v" + MembershipCountdownConfig.VERSION
+			+ " / TEST MODE - simulated data, not your membership / "));
+		assertTrue(shown, shown.matches("(?s).*\\[TEST MODE\\] Simulated time \\S+Z \\(\\+\\d+ s\\); status \\w+; "
+			+ "confidence \\w+; simulated days 14; saved days \\S+.*"));
+		// The log keeps the raw values.
+		assertTrue(log, log.contains("Check: tooltip contains 'a | b'"));
+		assertTrue(log, log.contains("<col=ff981f>"));
 	}
 }

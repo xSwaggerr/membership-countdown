@@ -18,8 +18,29 @@ final class ExpirationParser
 {
 	private static final DateTimeFormatter DATE_FORMAT =
 		DateTimeFormatter.ofPattern("uuuu-MM-dd").withResolverStyle(ResolverStyle.STRICT);
+	/** 24-hour, seconds optional (since 1.3.0): "18:30" is exactly "18:30:00". */
 	private static final DateTimeFormatter TIME_FORMAT =
-		DateTimeFormatter.ofPattern("HH:mm:ss").withResolverStyle(ResolverStyle.STRICT);
+		DateTimeFormatter.ofPattern("HH:mm[:ss]").withResolverStyle(ResolverStyle.STRICT);
+
+	/** Which field needs attention, with a short explanation for the tooltip. */
+	enum Problem
+	{
+		DATE_MISSING("Expiration date is missing.", "Enter a date in YYYY-MM-DD format."),
+		TIME_MISSING("Expiration time is missing.", "Use HH:mm or HH:mm:ss."),
+		DATE_INVALID("Invalid expiration date.", "Use YYYY-MM-DD, for example 2027-02-17."),
+		TIME_INVALID("Invalid expiration time.", "Use HH:mm or HH:mm:ss."),
+		ZONE_INVALID("Invalid time zone.", "Use UTC or a valid region/offset."),
+		TIME_SKIPPED("This time does not exist in that zone", "(skipped by a daylight saving change).");
+
+		final String what;
+		final String fix;
+
+		Problem(String what, String fix)
+		{
+			this.what = what;
+			this.fix = fix;
+		}
+	}
 
 	private ExpirationParser()
 	{
@@ -37,12 +58,12 @@ final class ExpirationParser
 		}
 		if (date.isEmpty())
 		{
-			return Result.error("Expiration date is missing (expected YYYY-MM-DD).");
+			return Result.error(Problem.DATE_MISSING, "Expiration date is missing. Use YYYY-MM-DD.");
 		}
 		if (time.isEmpty())
 		{
 			// Never guess a time of day: without it the countdown could be off by up to 24 hours.
-			return Result.error("Expiration time is missing (expected HH:mm:ss).");
+			return Result.error(Problem.TIME_MISSING, "Expiration time is missing. Use HH:mm or HH:mm:ss.");
 		}
 
 		LocalDate localDate;
@@ -52,7 +73,7 @@ final class ExpirationParser
 		}
 		catch (DateTimeParseException e)
 		{
-			return Result.error("Invalid expiration date \"" + date + "\" (expected YYYY-MM-DD).");
+			return Result.error(Problem.DATE_INVALID, "Invalid expiration date \"" + date + "\". Use YYYY-MM-DD.");
 		}
 
 		LocalTime localTime;
@@ -62,7 +83,7 @@ final class ExpirationParser
 		}
 		catch (DateTimeParseException e)
 		{
-			return Result.error("Invalid expiration time \"" + time + "\" (expected 24-hour HH:mm:ss).");
+			return Result.error(Problem.TIME_INVALID, "Invalid expiration time \"" + time + "\". Use 24-hour HH:mm or HH:mm:ss.");
 		}
 
 		ZoneId zoneId;
@@ -72,13 +93,14 @@ final class ExpirationParser
 		}
 		catch (DateTimeException e)
 		{
-			return Result.error("Unknown time zone \"" + zone + "\" (use UTC, a region such as Europe/London, or an offset such as +02:00).");
+			return Result.error(Problem.ZONE_INVALID, "Invalid time zone \"" + zone
+				+ "\". Use UTC, a region such as Europe/London, or an offset such as +02:00.");
 		}
 
 		LocalDateTime localDateTime = LocalDateTime.of(localDate, localTime);
 		if (zoneId.getRules().getValidOffsets(localDateTime).isEmpty())
 		{
-			return Result.error("The time " + time + " on " + date + " does not exist in " + zoneId
+			return Result.error(Problem.TIME_SKIPPED, "The time " + time + " on " + date + " does not exist in " + zoneId
 				+ " (skipped by a daylight saving change).");
 		}
 
@@ -94,25 +116,33 @@ final class ExpirationParser
 
 	static final class Result
 	{
-		static final Result NOT_CONFIGURED = new Result(null, null);
+		static final Result NOT_CONFIGURED = new Result(null, null, null);
 
 		private final Instant expiry;
 		private final String error;
+		private final Problem problem;
 
-		private Result(Instant expiry, String error)
+		private Result(Instant expiry, String error, Problem problem)
 		{
 			this.expiry = expiry;
 			this.error = error;
+			this.problem = problem;
 		}
 
 		static Result valid(Instant expiry)
 		{
-			return new Result(expiry, null);
+			return new Result(expiry, null, null);
 		}
 
-		static Result error(String error)
+		static Result error(Problem problem, String error)
 		{
-			return new Result(null, error);
+			return new Result(null, error, problem);
+		}
+
+		/** The field that needs attention, or null when valid or not configured. */
+		Problem getProblem()
+		{
+			return problem;
 		}
 
 		boolean isValid()

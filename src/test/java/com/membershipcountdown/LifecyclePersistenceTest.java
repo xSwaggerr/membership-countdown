@@ -87,7 +87,7 @@ public class LifecyclePersistenceTest extends PluginTestHarness
 		assertEquals(Confidence.PROVISIONAL, smart.confidence());
 		assertEquals("original redemption time kept", REDEEMED, smart.getActivationEpoch());
 		assertEquals("time passed while off is counted", countdown(REDEEMED + 14 * DAY_S - now()), widgetText);
-		assertTrue(tooltip(), tooltip().contains("Estimated from membership activation."));
+		assertTrue(tooltip(), tooltip().contains("Based on Bond or membership activation."));
 	}
 
 	// ---- the reported lifecycle and its variants ----
@@ -183,7 +183,7 @@ public class LifecyclePersistenceTest extends PluginTestHarness
 		assertEquals(SmartTracker.Invalidation.DAY_MISMATCH, smart.getInvalidation());
 		assertEquals("redemption kept as history", REDEEMED, smart.getInvalidatedActivationEpoch());
 		assertEquals("Membership: 13 days left", widgetText);
-		assertTrue(tooltip(), tooltip().contains("Previous estimate dropped: the game's day count did not match it."));
+		assertTrue(tooltip(), tooltip().contains("Previous estimate dropped:</br>The game's day count did not match it."));
 
 		disablePlugin();
 		enablePlugin();

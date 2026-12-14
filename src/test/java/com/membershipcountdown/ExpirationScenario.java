@@ -129,7 +129,7 @@ public enum ExpirationScenario
 			case E_LIVE_ACTIVATION:
 				return new Plan(0, 0, now + ACTIVATION_DELAY, 14,
 					"no membership; in " + ACTIVATION_DELAY + " s the game reports 14 days. Expect a ~ countdown at once "
-						+ "and the tooltip 'Smart Tracking - Provisional'.");
+						+ "and the tooltip 'Status: Provisional'.");
 			case F_STALE_RECOVERY:
 			{
 				// An earlier period: 20 days were left at the last login, then it lapsed while logged out.
@@ -139,7 +139,7 @@ public enum ExpirationScenario
 				simStore.set(profile, AccountMembershipStore.LAST_KNOWN_DAYS_KEY, "20");
 				return new Plan(0, 0, now + ACTIVATION_DELAY, 14,
 					"20 days were saved but membership lapsed unseen; in " + ACTIVATION_DELAY + " s the game reports "
-						+ "14 days. Expect the old rollover cleared (Live rollovers observed: 0), a renewal notification "
+						+ "14 days. Expect the old rollover cleared (Day changes seen live: 0), a renewal notification "
 						+ "and a Provisional ~ countdown.");
 			}
 			case G_REAL_BOND:

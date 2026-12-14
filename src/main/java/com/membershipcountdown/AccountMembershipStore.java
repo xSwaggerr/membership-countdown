@@ -40,10 +40,15 @@ class AccountMembershipStore
 	 * before anything is saved over it. One value per character; never replaced or deleted by the plugin.
 	 */
 	static final String SMART_TRACKING_UNREADABLE_KEY = "smartTrackingUnreadable";
+	/**
+	 * "1" once this character was told its local time zone for Manual mode (since 1.3.0), so it is said only once.
+	 * Not a setting: RuneLite's general Reset never touches it.
+	 */
+	static final String ZONE_HINT_SHOWN_KEY = "manualZoneHintShown";
 	/** Keys only the plugin writes; their change events need no reaction. */
 	static final Set<String> INTERNAL_KEYS = Set.of(EXPIRY_TIMESTAMP_KEY, LAST_KNOWN_DAYS_KEY, WARNING_STATE_KEY,
 		AUTO_WARNING_STATE_KEY, AUTO_PERIOD_KEY, SMART_TRACKING_KEY, EXPIRED_AT_KEY, INACTIVE_AT_KEY,
-		PENDING_ACTIVATION_KEY, SMART_TRACKING_UNREADABLE_KEY);
+		PENDING_ACTIVATION_KEY, SMART_TRACKING_UNREADABLE_KEY, ZONE_HINT_SHOWN_KEY);
 
 	private final ConfigManager configManager;
 	/** Config group holding the data: the real one, or the separate TEST MODE group. */
@@ -59,6 +64,12 @@ class AccountMembershipStore
 	{
 		this.configManager = configManager;
 		this.group = group;
+	}
+
+	/** True for the separate TEST MODE data, never the real per-character data. */
+	boolean isSimulated()
+	{
+		return !GROUP.equals(group);
 	}
 
 	/** Saved value, never null; missing values fall back to {@link #defaultInput}. */

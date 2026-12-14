@@ -71,6 +71,8 @@ final class SmartTracker
 	/** How long past a predicted rollover a missing drop is tolerated before it counts as a contradiction. */
 	static final long CONTRADICTION_GRACE_SECONDS = 10 * 60;
 	static final int MAX_OBSERVATIONS = 10;
+	/** Consistent accepted rollovers that make an estimate ESTIMATED. */
+	static final int ESTIMATED_ROLLOVERS = 2;
 	/** Returned by {@link #estimateRemainingSeconds} when there is no usable estimate. */
 	static final long NO_ESTIMATE = Long.MIN_VALUE;
 
@@ -259,6 +261,13 @@ final class SmartTracker
 		return observations;
 	}
 
+	/** Read-only, for display: the newest accepted rollovers at the latest one's time of day (what confidence counts). */
+	int consistentRollovers()
+	{
+		Observation latest = latestAccepted();
+		return latest == null ? 0 : consistentRun(latest);
+	}
+
 	int acceptedCount()
 	{
 		int count = 0;
@@ -286,7 +295,7 @@ final class SmartTracker
 		}
 		// The newest rollovers decide: two at the same time of day confirm it; one (or one after a
 		// rollover at another time) is a provisional anchor, never promoted on its own.
-		return consistentRun(latest) >= 2 ? Confidence.ESTIMATED : Confidence.PROVISIONAL;
+		return consistentRun(latest) >= ESTIMATED_ROLLOVERS ? Confidence.ESTIMATED : Confidence.PROVISIONAL;
 	}
 
 	/**
@@ -404,10 +413,8 @@ final class SmartTracker
 	 */
 	boolean checkContradiction(long unchangedSince, long nowEpochSecond)
 	{
-		Observation latest = latestAccepted();
-		// Before any accepted rollover, a provisional estimate predicts drops at the activation's time of day.
-		long anchor = latest != null ? latest.epochSecond : activationEpoch;
-		if (anchor <= 0 || contradicted)
+		long anchor = predictionAnchor();
+		if (anchor < 0)
 		{
 			return false;
 		}
@@ -436,6 +443,34 @@ final class SmartTracker
 		}
 		invalidate(Invalidation.ENDED_WITH_DAYS_LEFT, nowEpochSecond);
 		return true;
+	}
+
+	/**
+	 * When daily drops are predicted (the latest accepted rollover or, before any, the activation), or -1 when
+	 * nothing supports a prediction (no anchor, or contradicted).
+	 */
+	private long predictionAnchor()
+	{
+		Observation latest = latestAccepted();
+		// Before any accepted rollover, a provisional estimate predicts drops at the activation's time of day.
+		long anchor = latest != null ? latest.epochSecond : activationEpoch;
+		return anchor <= 0 || contradicted ? -1 : anchor;
+	}
+
+	/**
+	 * Read-only, for display: the next predicted day change, or -1 without a prediction. At or before
+	 * {@code now} when the one {@link #checkContradiction} watches for is due and the game has not updated yet
+	 * (it is still within the grace period, or it would have been contradicted).
+	 */
+	long expectedDayChange(long unchangedSince, long now)
+	{
+		long anchor = predictionAnchor();
+		if (anchor < 0)
+		{
+			return -1;
+		}
+		long predicted = nextOccurrence(anchor, unchangedSince + CONSISTENCY_TOLERANCE_SECONDS);
+		return predicted <= now ? predicted : nextOccurrence(anchor, now);
 	}
 
 	/** First time strictly after {@code after} with the same UTC time of day as {@code anchor}. */
