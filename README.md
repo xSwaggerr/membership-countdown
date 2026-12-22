@@ -423,7 +423,7 @@ src/test/java/com/membershipcountdown/   unit tests, simulations, TEST MODE, dev
 
 ## Changelog
 
-- **1.3.1 – Smart Tracking Reliability Fix** (not yet released):
+- **1.3.1 – Smart Tracking Reliability Fix** (released December 22, 2026):
   - Smart Tracking no longer treats time when the plugin was not running (computer sleep, hibernation, a paused
     process or a system clock jump) as live observation, so it cannot report *A predicted rollover did not happen*
     for a day change it never had the chance to see.
