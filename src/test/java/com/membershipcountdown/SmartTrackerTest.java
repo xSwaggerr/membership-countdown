@@ -136,8 +136,15 @@ public class SmartTrackerTest
 		long watchedFrom = T0 + DAY + HOUR;
 		assertFalse("before the predicted rollover", t.checkContradiction(watchedFrom, T0 + 2 * DAY - 60));
 		assertFalse("within the grace period", t.checkContradiction(watchedFrom, T0 + 2 * DAY + 5 * 60));
+		long expiry = t.estimatedExpiry();
 		assertTrue(t.checkContradiction(watchedFrom, T0 + 2 * DAY + 11 * 60));
-		assertEquals(Confidence.INSUFFICIENT_DATA, t.confidence());
+		assertEquals(SmartTracker.Invalidation.ROLLOVER_MISSED, t.getInvalidation());
+		// 1.3.1: an established estimate is kept with less confidence (was INSUFFICIENT_DATA), same expiration,
+		// and predicts no further day change.
+		assertTrue(t.timingUncertain());
+		assertEquals(Confidence.PROVISIONAL, t.confidence());
+		assertEquals(expiry, t.estimatedExpiry());
+		assertEquals(-1, t.expectedDayChange(watchedFrom, T0 + 2 * DAY + 20 * 60));
 		assertFalse("reported once", t.checkContradiction(watchedFrom, T0 + 2 * DAY + 20 * 60));
 	}
 

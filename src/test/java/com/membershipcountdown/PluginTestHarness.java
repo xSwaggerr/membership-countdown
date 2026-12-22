@@ -53,6 +53,8 @@ abstract class PluginTestHarness
 	MembershipCountdownPlugin plugin;
 	AdjustableClock clock;
 	String widgetText = NATIVE;
+	/** Every text the plugin set on the Account tab line, in order (also brief ones). */
+	final java.util.List<String> widgetHistory = new java.util.ArrayList<>();
 	GameState gameState = GameState.LOGIN_SCREEN;
 	String rsProfile;
 	int gameDays = 14;
@@ -98,6 +100,7 @@ abstract class PluginTestHarness
 		when(widget.setText(anyString())).thenAnswer(i ->
 		{
 			widgetText = i.getArgument(0);
+			widgetHistory.add(widgetText);
 			return widget;
 		});
 		when(widget.getId()).thenReturn(InterfaceID.Account.BILLING_TEXT);
@@ -277,12 +280,68 @@ abstract class PluginTestHarness
 	{
 		MembershipCountdownPlugin p = injector.getInstance(MembershipCountdownPlugin.class);
 		p.clock = clock;
+		p.wallMillis = () -> executionWallMillis;
+		p.monoNanos = () -> executionMonoNanos;
 		p.userEditThread = () -> userEditing;
 		p.swingDispatch = () -> userEditing ? swingEvent : null;
 		p.swingLater = swingQueue::add;
 		p.linkBrowser = openedLinks::add;
 		p.localZone = () -> java.time.ZoneOffset.UTC; // tooltip times independent of the machine's time zone
 		return p;
+	}
+
+	/**
+	 * Real execution time as the plugin's observation-gap check reads it (V1.3.1). {@link #advance} leaves it
+	 * alone: there the plugin keeps running and watching while game time passes. Only the helpers below that
+	 * model the computer sleeping or the system clock jumping move it.
+	 */
+	long executionWallMillis = 1_000_000_000L;
+	long executionMonoNanos;
+
+	/**
+	 * The computer sleeps (or the process is paused) for {@code duration}: no refreshes or events, the wall
+	 * clock jumps. {@code monotonicIncludesSleep}: whether System.nanoTime counted the sleep (platform-dependent).
+	 */
+	void suspendComputer(Duration duration, boolean monotonicIncludesSleep)
+	{
+		clock.advance(duration);
+		executionWallMillis += duration.toMillis();
+		if (monotonicIncludesSleep)
+		{
+			executionMonoNanos += duration.toNanos();
+		}
+	}
+
+	void suspendComputer(Duration duration)
+	{
+		suspendComputer(duration, false);
+	}
+
+	/** The system clock is set forward or back by {@code duration} while the plugin keeps running. */
+	void adjustSystemClock(Duration duration)
+	{
+		clock.advance(duration);
+		executionWallMillis += duration.toMillis();
+	}
+
+	/** Server ticks reaching a connected client, each followed by a refresh tick (the harness clock counts whole seconds). */
+	void serverTicks(int ticks)
+	{
+		for (int i = 0; i < ticks; i++)
+		{
+			if (pluginEnabled)
+			{
+				plugin.onGameTick(new net.runelite.api.events.GameTick());
+			}
+			advance(Duration.ofSeconds(1));
+		}
+	}
+
+	/** RuneLite killed or crashed: no shutDown, then a fresh plugin instance on the same stored settings. */
+	void killAndRestart()
+	{
+		startPlugin();
+		plugin.scheduleRefresh();
 	}
 
 	/** RuneLite restart: a fresh plugin instance on the same stored settings. */

@@ -13,7 +13,7 @@ public interface MembershipCountdownConfig extends Config
 	 * The installed plugin version: the single source for every version shown at runtime. A compile-time constant,
 	 * so it works with the Plugin Hub's standard build; a test keeps build.gradle's version equal to it.
 	 */
-	String VERSION = "1.3.0";
+	String VERSION = "1.3.1";
 
 	String TRACKING_MODE_KEY = "trackingMode";
 	String EXPIRY_DATE_KEY = "expiryDate";

@@ -18,7 +18,7 @@ public class DisplayLayoutTest extends PluginTestHarness
 	/** Synthetic saved observations: login drop (rejected), then live drops 28 Feb 10:00:08Z and 1 Mar 2030 10:00:00Z. */
 	private static final String REAL_OBSERVATIONS =
 		"1|0|14,13,1898416970,0,LOGIN,0;13,12,1898503208,1,SESSION,1;12,11,1898589600,1,SESSION,1";
-	/** 2026-11-27T10:00:00Z: 3 h 42 min after the last real rollover. */
+	/** 2030-03-01T13:42:00Z (synthetic): 3 h 42 min after the last saved rollover. */
 	private static final long NOW = 1898602920L;
 
 	@Override

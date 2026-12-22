@@ -35,6 +35,8 @@ final class AcceleratedScenarios
 			singleRollover(), droppedRolloverEstimate(), v122Observation(), reportedLifecycle()));
 		all.addAll(Arrays.asList(hopStaleThenZero(), slowHop(), connectionLoss(), genuineExpiry(), profileSwitchEvents(),
 			prolongedZero(), estimatedMismatch(), unreadableData(), manualConfirmedZero(), manualTemporaryZero()));
+		all.addAll(Arrays.asList(earlyBondAfterExpiry(), bondBeforeSafetyBoundary(), pendingBondSurvivesRestart(),
+			incompatibleBondDays()));
 		return all;
 	}
 
@@ -335,10 +337,22 @@ final class AcceleratedScenarios
 				c.confidence(Confidence.ESTIMATED);
 				c.countdown(4 * DAY - 599);
 			})
-			.at(predicted + 601, "no drop: whole days", c ->
+			// 1.3.1: an established estimate is kept after one missed day change, with less confidence; until
+			// 1.3.0 it was dropped to whole days here.
+			.at(predicted + 601, "no drop: kept as provisional, same expiration", c ->
+			{
+				c.confidence(Confidence.PROVISIONAL);
+				c.countdown(4 * DAY - 601);
+				c.accepted(2);
+				c.tooltipContains("Learning progress: on hold</br>A predicted day change did not come;</br>"
+					+ "kept from earlier day changes.");
+				c.tooltipLacks("Next expected day change");
+			})
+			.at(predicted + DAY + 60, "still no drop a day later: the game's days no longer fit, whole days", c ->
 			{
 				c.confidence(Confidence.INSUFFICIENT_DATA);
 				c.line("5 days left");
+				c.tooltipContains("Previous estimate dropped:</br>The game's day count did not match it.");
 			})
 			.build();
 	}
@@ -986,6 +1000,147 @@ final class AcceleratedScenarios
 				c.confidence(Confidence.PROVISIONAL);
 				c.activation(S + ACT);
 				c.countdown(14 * DAY - HOUR);
+			})
+			.build();
+	}
+
+	// --- Bond redemption after a confirmed expiry, before the 2-minute settle time (fixed in 1.3.1) ---
+
+	/** When the simulated client restarts into an F2P world; redemption times count from here. */
+	private static final long RESTART = 100;
+
+	/** Confirmed expired character with six accepted live day changes, restarted at {@link #RESTART} with 0 days. */
+	private static AcceleratedScenario.Builder expiredAndRestarted(String name)
+	{
+		long ended = S - 1500;
+		StringBuilder old = new StringBuilder("1|0|");
+		for (int left = 6; left >= 1; left--)
+		{
+			old.append(left < 6 ? ";" : "").append(left + 1).append(',').append(left).append(',')
+				.append(ended - left * DAY).append(",1,SESSION,1");
+		}
+		return AcceleratedScenario.builder(name)
+			.seed((store, profile, start) ->
+			{
+				store.set(profile, AccountMembershipStore.SMART_TRACKING_KEY, old.toString());
+				store.set(profile, AccountMembershipStore.LAST_KNOWN_DAYS_KEY, "1");
+				store.set(profile, AccountMembershipStore.EXPIRED_AT_KEY, Long.toString(ended));
+			})
+			.at(RESTART, "client restart into an F2P world: still Expired", c ->
+			{
+				c.reload();
+				c.status(TrackingStatus.EXPIRED);
+				c.line("Expired");
+				c.accepted(6);
+			});
+	}
+
+	/** The new period replaced the old one, without any estimate. */
+	private static void learningWithoutEstimate(AcceleratedRunner.Context c, int days)
+	{
+		c.confidence(Confidence.LEARNING);
+		c.status(TrackingStatus.SMART_LEARNING);
+		c.line(days + " days left");
+		c.activation(0);
+		c.expiry(-1);
+		c.observations(0);
+		c.pending(null);
+		c.saved(AccountMembershipStore.EXPIRED_AT_KEY, null);
+	}
+
+	static AcceleratedScenario earlyBondAfterExpiry()
+	{
+		long redeemed = RESTART + 92;
+		long relog = redeemed + 61;
+		return expiredAndRestarted("Early Bond redemption after confirmed expiry")
+			.at(redeemed, "redemption 92 s into the session: pending from that moment", c ->
+			{
+				c.redemption(14);
+				c.pending((S + redeemed) + ",14");
+				c.status(TrackingStatus.MEMBERSHIP_PENDING);
+				c.line("None");
+				c.accepted(6);
+			})
+			.at(relog, "members' world, 14 days: provisional from the redemption, old period cleared", c ->
+			{
+				c.relog(14, 14);
+				c.confidence(Confidence.PROVISIONAL);
+				c.status(TrackingStatus.SMART_PROVISIONAL);
+				c.activation(S + redeemed);
+				c.expiry(S + redeemed + 14 * DAY);
+				c.countdown(14 * DAY - 61);
+				c.observations(0);
+				c.pending(null);
+				c.saved(AccountMembershipStore.EXPIRED_AT_KEY, null);
+				c.saved(AccountMembershipStore.LAST_KNOWN_DAYS_KEY, "14");
+				c.notified("Membership renewed", 1);
+			})
+			.at(relog + 130, "unchanged once the new session settled", c ->
+			{
+				c.status(TrackingStatus.SMART_PROVISIONAL);
+				c.expiry(S + redeemed + 14 * DAY);
+			})
+			.build();
+	}
+
+	static AcceleratedScenario bondBeforeSafetyBoundary()
+	{
+		return expiredAndRestarted("Bond redemption before the 60 s safety boundary")
+			.at(RESTART + 59, "redemption 59 s into the session: not used", c ->
+			{
+				c.redemption(14);
+				c.pending(null);
+				c.status(TrackingStatus.EXPIRED);
+			})
+			.at(RESTART + 150, "14 days: a new period in Learning", c ->
+			{
+				c.relog(14, 14);
+				learningWithoutEstimate(c, 14);
+			})
+			.build();
+	}
+
+	static AcceleratedScenario pendingBondSurvivesRestart()
+	{
+		long redeemed = RESTART + 92;
+		return expiredAndRestarted("Early Bond redemption survives a client restart")
+			.at(redeemed, "redemption 92 s into the session", c ->
+			{
+				c.redemption(14);
+				c.pending((S + redeemed) + ",14");
+			})
+			.at(redeemed + 1800, "client restart before the days arrive", c ->
+			{
+				c.reload();
+				c.pending((S + redeemed) + ",14");
+				c.status(TrackingStatus.MEMBERSHIP_PENDING);
+			})
+			.at(redeemed + 1900, "14 days: provisional from the redemption", c ->
+			{
+				c.relog(14, 14);
+				c.confidence(Confidence.PROVISIONAL);
+				c.status(TrackingStatus.SMART_PROVISIONAL);
+				c.activation(S + redeemed);
+				c.expiry(S + redeemed + 14 * DAY);
+				c.countdown(14 * DAY - 1900);
+				c.pending(null);
+			})
+			.build();
+	}
+
+	static AcceleratedScenario incompatibleBondDays()
+	{
+		long redeemed = RESTART + 92;
+		return expiredAndRestarted("Early Bond redemption with incompatible days")
+			.at(redeemed, "14-day redemption", c ->
+			{
+				c.redemption(14);
+				c.pending((S + redeemed) + ",14");
+			})
+			.at(redeemed + 61, "the game reports 28 days: redemption time not used", c ->
+			{
+				c.relog(0, 28);
+				learningWithoutEstimate(c, 28);
 			})
 			.build();
 	}

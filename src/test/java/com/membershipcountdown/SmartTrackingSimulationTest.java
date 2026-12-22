@@ -111,11 +111,17 @@ public class SmartTrackingSimulationTest extends PluginTestHarness
 	}
 
 	@Test
-	public void missedPredictedRolloverFallsBackToWholeDays()
+	public void missedPredictedRolloverKeepsTheEstimateUntilTheDaysNoLongerFit()
 	{
 		reachEstimate();
 		assertTrue(widgetText.startsWith("Membership: ~"));
+		long expiry = savedSmart(A).estimatedExpiry();
 		advance(DAY.plusMinutes(11)); // predicted rollover + grace passed, counter still 12
+		// 1.3.1: kept as Provisional with the same expiration (until 1.3.0: whole days at once).
+		assertEquals(Confidence.PROVISIONAL, savedSmart(A).confidence());
+		assertEquals(expiry, savedSmart(A).estimatedExpiry());
+		assertTrue(widgetText, widgetText.startsWith("Membership: ~"));
+		advance(DAY); // still 12 a day later: two more than the estimate, so it is dropped
 		assertEquals(Confidence.INSUFFICIENT_DATA, savedSmart(A).confidence());
 		assertEquals("Membership: 12 days left", widgetText);
 	}

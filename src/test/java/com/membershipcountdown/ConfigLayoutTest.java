@@ -103,7 +103,7 @@ public class ConfigLayoutTest
 		LAYOUT.put("Notifications", Arrays.asList("warningsEnabled", "notifyThreeDays", "notifyTwentyFourHours",
 			"notifyOneHour", "notifyExtension", "notifyOutdated", "notifyLikelyExpired", "notifyPluginUpdate"));
 		LAYOUT.put("Advanced", Arrays.asList("resetSmartTracking"));
-		LAYOUT.put("Information \u2013 v1.3.0", Arrays.asList("openGitHubPage", "reportBug"));
+		LAYOUT.put("Information \u2013 v1.3.1", Arrays.asList("openGitHubPage", "reportBug"));
 	}
 
 	private static void item(String key, String getter, Class<?> type, Object defaultValue, String name)

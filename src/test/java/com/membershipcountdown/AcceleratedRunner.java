@@ -648,5 +648,11 @@ final class AcceleratedRunner
 			String tooltip = plugin.currentTooltip();
 			checkTrue("tooltip contains '" + text + "'", tooltip != null && tooltip.contains(text), tooltip);
 		}
+
+		void tooltipLacks(String text)
+		{
+			String tooltip = plugin.currentTooltip();
+			checkTrue("tooltip lacks '" + text + "'", tooltip != null && !tooltip.contains(text), tooltip);
+		}
 	}
 }

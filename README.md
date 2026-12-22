@@ -53,11 +53,13 @@ countdown such as `Membership: ~10d 19h 34m`. The `~` always marks the value as 
   re-anchored to the newer one and stays *Provisional* (*Re-anchored to the latest day change*); it is never
   promoted on inconsistent data.
 - **Provisional estimate after activation:** when you redeem a Bond on a character that has had no membership
-  for at least two minutes of the session, the game confirms it in chat ("You've gained 14 days of membership.")
+  for at least two minutes of the session (one minute if the plugin already showed *Expired*, since 1.3.1), the game
+  confirms it in chat ("You've gained 14 days of membership.")
   but keeps showing *None* until you log out and back in. The plugin remembers the time of that message (tooltip:
   *Membership activation pending* / *Log out and back in to apply it.*). After the relog, if the game's days agree
   with it, the countdown starts from the **redemption time**, e.g. `Membership: ~13d 23h 57m`, and the tooltip reads
-  *Status: Provisional* / *Based on Bond or membership activation.* If membership days ever appear while
+  *Status: Provisional* / *Based on Bond or membership activation.* A Bond redeemed before that wait is over gives no
+  estimate: after the relog the plugin shows whole days (*Learning*) until it sees a live day change. If membership days ever appear while
   you stay logged in, that moment is used instead. This is a guess, not a confirmed expiration: it assumes the day
   counter ticks down at the time of day you redeemed, which has not been verified.
   - Only the game's own messages count (game messages without a sender); player chat is ignored. The login
@@ -97,17 +99,17 @@ countdown such as `Membership: ~10d 19h 34m`. The `~` always marks the value as 
 | Status | Meaning |
 |---|---|
 | Learning | No usable day change seen live yet. Whole days are shown. |
-| Provisional | A first estimate exists (from one live day change or a Bond/membership activation) but is not yet confirmed. |
+| Provisional | A first estimate exists (from one live day change or a Bond/membership activation) but is not yet confirmed. Since 1.3.1 also an *Estimated* estimate kept after a missed day change (*A predicted day change did not come; kept from earlier day changes.*). |
 | Estimated | The plugin's confidence requirement is met: the two most recent live day changes happened at the same time of day. The expiration is still an estimate, not a time confirmed by the game. |
-| Insufficient data | The game disagreed with the estimate (for example, a predicted day change did not happen). Whole days are shown until a new live day change is seen. |
+| Insufficient data | The game disagreed with the estimate: its day count did not fit, the estimate ran out while the game still reported days, or a predicted day change did not come for an estimate that was not yet *Estimated*. Whole days are shown until a new live day change is seen (since 1.3.1, an estimate dropped while the plugin was not actually watching can also come back on its own; see *Accuracy and limitations*). |
 | Likely expired | The estimate has passed but the game still reports a day. This is not a confirmed expiry. |
 | Membership expired | The game confirmed that membership ended (it reported 0 days in a settled session). |
 | Membership activation pending | A Bond was redeemed; the game shows the new days only after you log out and back in. |
 
 #### Learning progress
 The tooltip shows **Learning progress: 0, 1 or 2 of 2**: how many of the most recent live day changes happened at
-the same time of day. Two make the estimate *Estimated*; after a dropped estimate it shows *on hold* until the next
-live day change. It also shows **Day changes seen live**, the total number
+the same time of day. Two make the estimate *Estimated*; after a dropped estimate, or one kept after a missed day change, it
+shows *on hold* until the next live day change. It also shows **Day changes seen live**, the total number
 of trusted day changes kept for the current membership. The total can be higher than the progress (for example
 after a day change at a different time of day re-anchored the estimate); only the consistent ones count toward
 confidence.
@@ -137,7 +139,7 @@ page. Use Manual if you know your exact expiration time and want a precise count
 
 Hover the membership line in the Account tab to see:
 
-- the plugin version (*Membership Countdown v1.3.0*) and, while TEST MODE is used in development, a TEST MODE line;
+- the plugin version (*Membership Countdown v1.3.1*) and, while TEST MODE is used in development, a TEST MODE line;
 - the tracking mode and status;
 - **Smart Tracking:** the *Estimated expiration* and the *Next expected day change* as dates and times in your
   computer's time zone, with the UTC offset at that moment (for example `23 Dec 2026, 21:00 (UTC+02:00)`), so daylight
@@ -155,15 +157,45 @@ Hover the membership line in the Account tab to see:
 
 - **Smart Tracking is an estimate, not an exact expiration time.** The game client only receives whole membership
   days; the exact expiration time is not available to plugins. Smart Tracking assumes that the day counter drops at
-  the same time each day and that membership ends at the final drop. In real-world testing the game's update arrived
-  about a minute after the estimate, but no specific accuracy is guaranteed.
+  the same time each day and that membership ends at the final drop. In real-world testing one
+  membership was followed to its natural end: the game ended it 5 minutes and 35 seconds before the estimated time.
+  An earlier observed update came about a minute after its estimate. These are single observations; no specific
+  accuracy is guaranteed.
 - Seconds are display precision only; they do not make the estimate more accurate.
+- **Closing RuneLite, staying offline or letting the computer sleep does not drop an estimate.** Since 1.3.1, a pause
+  of more than a minute between the plugin's once-a-second checks (computer sleep, a paused process or a system
+  clock jump) ends live observation, like a world hop: no day change is judged "missed" over that time, and the
+  game's days are trusted again only after a reconnect or about a minute of live server ticks. A predicted day change
+  is still treated as missed when the plugin watched the game continuously and it did not come.
+- **A missed day change no longer hides an established estimate** (since 1.3.1). When an *Estimated* estimate's
+  predicted day change does not come while the plugin is watching, the estimate is kept as *Provisional* with the
+  same expiration, and no further day change is predicted for it. It stays only while the game's whole days still
+  fit it: a day count that does not fit, or the estimate running out while the game still reports days (after the
+  10-minute grace), drops it to whole days, and it never turns into *Likely expired* or *Expired* by itself. A new
+  live day change makes it *Estimated* again (at the same time of day) or re-anchors it (at another time).
+  Saved data from 1.3.0 with such a drop is shown the same way; nothing is rewritten. Fitting whole days do **not**
+  confirm the time: a kept estimate may still be off, by up to about a day under the plugin's model, and repeated
+  missed day changes are not counted separately, so it depends on the game's day count to catch a wrong one.
+  An active *Estimated* estimate being kept this way is covered by automated tests and simulations, but has not yet been
+  verified on a real character.
+- Up to 1.3.0 a computer waking from sleep could drop an estimate with *A predicted rollover did not happen*. Since
+  1.3.1 such an estimate is restored automatically, unchanged and without new observations, when the drop was
+  recorded at least 30 minutes after the predicted day change plus its 10-minute grace (live watching records it
+  within seconds) and the game's current days, seen two minutes into a session, still fit it. A drop recorded on time,
+  or at a time that could be a whole number of days late, is not restored: it waits for the next live day change.
+  A genuine miss that was only noticed late (for example, after switching to Smart Tracking mid-session) could also
+  be restored; if the estimate is really wrong, the next predicted day change drops it again.
 - A **provisional** estimate (from a live activation) is less certain still: if the game's daily drop happens at a
   different time of day than the activation, it can be off by up to a day until the first live day change corrects
   it. A Bond's first day may also not be a full 24 hours.
-- Bond detection relies on the exact wording of the game's redemption and login messages, as seen in one real
-  redemption. The detection itself has so far been tested only with simulated messages; if the game words them
-  differently, the plugin simply falls back to learning from the game's days.
+- Bond detection relies on the exact wording of the game's redemption and login messages, as seen in real use;
+  if the game words them differently, the plugin simply falls back to learning from the game's days. In real testing
+  the plugin recognised an actual redemption message, but the session was not yet two minutes old, so the rule at that
+  time did not use it for an estimate. The corrected rule in 1.3.1 (one minute after a confirmed expiry) has passed
+  automated tests and simulations in the development client; it has **not** yet been verified with another real Bond.
+- The wait before a redemption counts is deliberate: right after a login, 0 days can simply mean that the game has not
+  sent the membership data yet. After logging in, wait at least one minute on a character shown as *Expired* (two
+  minutes otherwise) before redeeming a Bond; an earlier redemption leads to *Learning* instead of an estimate.
 - "No membership" is only trusted after the game has reported 0 days for two minutes of a session. Values read while
   hopping worlds, loading or reconnecting are ignored. If membership data ever took longer than two minutes to arrive,
   learned data that still matches the returning days is kept; only *Learning* data (which has no timeline to compare)
@@ -182,8 +214,8 @@ Hover the membership line in the Account tab to see:
   back to an older version is not supported.
 - A wrong estimate can show *Likely expired* for up to 10 minutes before the plugin falls back to whole days.
 - Smart Tracking needs live day changes: it reaches *Estimated* only after two consistent ones, so a new character
-  shows whole days at first. Its accuracy has not yet been verified across a complete real membership period
-  ending in expiry.
+  shows whole days at first. One real membership has been followed to its natural expiry (see above); that is not a
+  general measure of accuracy.
 - Manual mode is exactly as accurate as the time you enter. Typing `UTC` when no time zone was ever saved is the
   same as leaving the default, so the one-time local time zone suggestion may still appear.
 - RuneLite's settings panel may keep showing an action tick box (such as *Open GitHub page*) as ticked after it ran.
@@ -231,7 +263,7 @@ preferences for every character in the current RuneLite settings profile. Hover 
 | Information (collapsed) | Open GitHub page | off | Opens this project's GitHub page. |
 | | Report a bug | off | Opens GitHub Issues and shows a privacy-safe summary in chat. |
 
-The *Information* section's title shows the installed version, for example *Information – v1.3.0*.
+The *Information* section's title shows the installed version, for example *Information – v1.3.1*.
 
 ### Resetting
 - **RuneLite's general *Reset* button** (at the bottom of the plugin's settings) restores the shared preferences to
@@ -247,7 +279,7 @@ The *Information* section's title shows the installed version, for example *Info
   "send notifications when focused" all off, a notification sent while you look at the game is not visible.
   Turn on *Game message notification* to also get them in the chat box.
 - **Plugin update notification:** after the plugin is updated, a chat message says so once, for example
-  `Updated from v1.2.3 to v1.3.0! Check GitHub for what's new.` (or `Updated to v1.3.0!` when the previous version
+  `Updated from v1.3.0 to v1.3.1! Check GitHub for what's new.` (or `Updated to v1.3.1!` when the previous version
   is unknown). It compares the installed version with the version recorded on this computer: it does not check
   GitHub, download or install anything, or make network requests. It respects *Enable notifications*, and is shown
   once per installed version in each RuneLite settings profile.
@@ -317,7 +349,8 @@ membership value changes, Smart Tracking decisions and status changes at debug l
 
 ### Tests
 The `src/test` folder contains headless JUnit tests, including simulations that run the real plugin logic with a
-controllable clock and a fake game client. All test data is synthetic.
+controllable clock and a fake game client. All dates, times and membership data
+in the tests are synthetic; the message texts match the game's own.
 
 ### TEST MODE (development only)
 `src/test` also contains a developer-only plugin, *Membership Countdown TEST MODE*, that is loaded only by the
@@ -345,7 +378,8 @@ event to the next), then tick:
   days off with missed day changes, separate characters, a first-rollover countdown, a dropped rollover estimate,
   reused 1.2.2 data, the reported lifecycle, world hops (old days, then 0 while loading; slow hops), a lost
   connection, a genuine expiry and renewal, profile-switch and other characters' settings events, a prolonged 0, an
-  Estimated mismatch, unreadable saved data and Manual dates against a confirmed or temporary 0. Turning the plugin off and on and restarting the client are
+  Estimated mismatch, unreadable saved data, Manual dates against a confirmed or temporary 0, and a Bond redeemed
+  early in the session after a confirmed expiry (used, too early, across a restart, incompatible days). Turning the plugin off and on and restarting the client are
   simulated with the plugin's own start-up code; they are not real RuneLite restarts. At Instant speed the whole run takes well under a second.
 - *Preview update notice* and *Preview welcome message* show those chat messages for review without reading or
   changing the real installed-version record.
@@ -389,7 +423,28 @@ src/test/java/com/membershipcountdown/   unit tests, simulations, TEST MODE, dev
 
 ## Changelog
 
-- **1.3.0 – User Experience Update** (not yet released):
+- **1.3.1 – Smart Tracking Reliability Fix** (not yet released):
+  - Smart Tracking no longer treats time when the plugin was not running (computer sleep, hibernation, a paused
+    process or a system clock jump) as live observation, so it cannot report *A predicted rollover did not happen*
+    for a day change it never had the chance to see.
+  - After such a pause, the game's day count is not used to judge the estimate until fresh data has arrived (a
+    reconnect, or about a minute of live server ticks), so a value from before the pause cannot drop it either.
+  - Estimates dropped that way by earlier versions are restored automatically when the saved drop time shows it was
+    not a live verdict and the game's current days still fit; others still wait for the next live day change. Not
+    every previously dropped estimate can be restored.
+  - A predicted day change that does not come while the plugin is watching continuously is still detected on time.
+    An established (*Estimated*) estimate is now kept as *Provisional* with its unchanged expiration while the game's
+    days still fit it, instead of disappearing; the tooltip says *A predicted day change did not come; kept from
+    earlier day changes.* and shows no next expected day change. Days that no longer fit, or the estimate running
+    out while days remain, still drop it; a new live day change confirms or re-anchors it. Estimates dropped this way
+    in 1.3.0 are shown the same way, without rewriting saved data. Other estimates are dropped as before. The
+    estimate is calculated as before; it is not more exact.
+  - A Bond redeemed one to two minutes after logging in on a character already shown as *Expired* now gives the
+    *Provisional* estimate from its redemption time; before, the redemption was ignored until two minutes had passed. A
+    redemption in the first minute still leads to *Learning*. Verified with automated tests and simulations, not yet
+    with another real Bond.
+  - Added offline, sleep, clock-jump, recovery, kept-estimate, missed-rollover and Bond redemption regression tests.
+- **1.3.0 – User Experience Update:**
   - *Settings and usability:* redesigned settings panel with seven sections (Membership Tracking, Manual
     Settings, Smart Tracking, Appearance, Notifications, Advanced, Information); clearer setting names; short
     descriptions on several lines; Advanced and Information collapsed by default; a one-time welcome message for new

@@ -24,7 +24,12 @@ import java.util.List;
  * accepted rollover (rollover time + the days reported right after it). Two consistent accepted rollovers
  * make it ESTIMATED. A newer accepted rollover at a different time of day re-anchors the estimate to itself
  * (PROVISIONAL again) instead of discarding it. When the game disagrees with an estimate it is dropped, and
- * the reason (and any activation it came from) is kept as history; it is never restored automatically.
+ * the reason (and any activation it came from) is kept as history. It is restored automatically only when a
+ * missed-rollover verdict could not have come from live watching (see {@link #recoverLateMissedRollover}).
+ *
+ * <p>Since V1.3.1 an ESTIMATED estimate whose only contradiction is a missed predicted rollover is kept as
+ * PROVISIONAL (see {@link #timingUncertain}): same expiration, no new prediction, still checked against the
+ * game's days, so a mismatch or an expiry passed with days left drops it as before.
  */
 final class SmartTracker
 {
@@ -70,6 +75,11 @@ final class SmartTracker
 	static final long CONSISTENCY_TOLERANCE_SECONDS = 5 * 60;
 	/** How long past a predicted rollover a missing drop is tolerated before it counts as a contradiction. */
 	static final long CONTRADICTION_GRACE_SECONDS = 10 * 60;
+	/**
+	 * A missed-rollover verdict this long after a predicted day change + grace was not reached by live watching,
+	 * which reaches it within seconds (refreshes run every second); e.g. a computer woken from sleep (V1.3.1).
+	 */
+	static final long LATE_VERDICT_SECONDS = 30 * 60;
 	static final int MAX_OBSERVATIONS = 10;
 	/** Consistent accepted rollovers that make an estimate ESTIMATED. */
 	static final int ESTIMATED_ROLLOVERS = 2;
@@ -291,11 +301,25 @@ final class SmartTracker
 		}
 		if (contradicted)
 		{
-			return Confidence.INSUFFICIENT_DATA;
+			// A missed rollover alone does not make an established estimate useless: kept, with less confidence.
+			return timingUncertain() ? Confidence.PROVISIONAL : Confidence.INSUFFICIENT_DATA;
 		}
 		// The newest rollovers decide: two at the same time of day confirm it; one (or one after a
 		// rollover at another time) is a provisional anchor, never promoted on its own.
 		return consistentRun(latest) >= ESTIMATED_ROLLOVERS ? Confidence.ESTIMATED : Confidence.PROVISIONAL;
+	}
+
+	/**
+	 * V1.3.1: an established estimate kept after a missed rollover. Contradicted only by {@link
+	 * Invalidation#ROLLOVER_MISSED}, recorded after the latest accepted rollover, which still has the consistent
+	 * run that made it ESTIMATED. Read from the saved data as it is (1.3.0 data included); nothing is rewritten.
+	 * Its rollover time is uncertain, so it predicts none ({@link #predictionAnchor}); the game's days still check it.
+	 */
+	boolean timingUncertain()
+	{
+		Observation latest = latestAccepted();
+		return contradicted && invalidation == Invalidation.ROLLOVER_MISSED && latest != null
+			&& invalidatedAt > latest.epochSecond && consistentRun(latest) >= ESTIMATED_ROLLOVERS;
 	}
 
 	/**
@@ -424,6 +448,34 @@ final class SmartTracker
 			return false;
 		}
 		invalidate(Invalidation.ROLLOVER_MISSED, nowEpochSecond);
+		return true;
+	}
+
+	/**
+	 * Restores an estimate dropped for {@link Invalidation#ROLLOVER_MISSED} that was not watched live: up to
+	 * 1.3.0 a computer woken from sleep could reach that verdict on its first refresh. Live watching reaches it
+	 * within seconds of a predicted day change + grace, and predictions fall at the latest accepted rollover's
+	 * time of day (still the verdict's anchor: a newer one would have cleared the contradiction). A verdict at
+	 * least {@link #LATE_VERDICT_SECONDS} past the latest such moment is restored if {@code days}, fresh from a
+	 * settled session, fit the unchanged timeline; anything closer, even whole days late, stays dropped. Nothing
+	 * is added: the observations decide the confidence again, and the reason stays as history.
+	 *
+	 * @return true when this call restored it
+	 */
+	boolean recoverLateMissedRollover(int days, long nowEpochSecond)
+	{
+		Observation latest = latestAccepted();
+		if (!contradicted || invalidation != Invalidation.ROLLOVER_MISSED || latest == null
+			|| invalidatedAt <= latest.epochSecond)
+		{
+			return false;
+		}
+		long lateBy = Math.floorMod(invalidatedAt - CONTRADICTION_GRACE_SECONDS - latest.epochSecond, DAY);
+		if (lateBy < LATE_VERDICT_SECONDS || !fitsGameDays(days, latest.epochSecond + latest.newDays * DAY - nowEpochSecond))
+		{
+			return false;
+		}
+		contradicted = false;
 		return true;
 	}
 

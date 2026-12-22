@@ -18,6 +18,7 @@ import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.IntSupplier;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -30,6 +31,7 @@ import net.runelite.api.GameState;
 import net.runelite.api.Point;
 import net.runelite.api.events.BeforeRender;
 import net.runelite.api.events.ChatMessage;
+import net.runelite.api.events.GameTick;
 import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.ScriptPostFired;
 import net.runelite.api.events.VarClientIntChanged;
@@ -113,6 +115,20 @@ public class MembershipCountdownPlugin extends Plugin
 
 	/** Time source; the real UTC clock in the game, replaced by a controllable clock in tests. */
 	Clock clock = Clock.systemUTC();
+	/** Real execution time for the observation-gap check, never TEST MODE's simulated clock; tests replace them. */
+	LongSupplier wallMillis = System::currentTimeMillis;
+	LongSupplier monoNanos = System::nanoTime;
+	/** A refresh or game event this long after the previous one means nothing was watched in between. */
+	static final long OBSERVATION_GAP_MILLIS = 60_000;
+	/** Server ticks that must reach a still-connected client after a pause before its day count is trusted (~60 s). */
+	static final int RESUME_GAME_TICKS = 100;
+	private static final long NO_RUN = Long.MIN_VALUE;
+	private static final String PAUSE = "PAUSE";
+	/** {@link #wallMillis} and {@link #monoNanos} at the previous refresh or game event; NO_RUN before the first. */
+	private long lastRunWall = NO_RUN;
+	private long lastRunMono;
+	/** Server ticks still needed before a session interrupted by a pause resumes without a reconnect. */
+	private int resumeTicksLeft;
 	/**
 	 * True while a settings change comes from the user. RuneLite's config panel changes values on the
 	 * Swing thread; profile switches (manual or automatic) post their changes from RuneLite's executor,
@@ -161,7 +177,7 @@ public class MembershipCountdownPlugin extends Plugin
 	// Session state (client level). Only touched on the client thread.
 	/** True from logout / hop / connection loss until the next LOGGED_IN. */
 	private boolean interrupted = true;
-	/** What last broke continuous observation: LOGIN, HOP, RECONNECT or PLUGIN_START. */
+	/** What last broke continuous observation: LOGIN, HOP, RECONNECT, PLUGIN_START or PAUSE. */
 	private String lastInterruption = "LOGIN";
 	private long sessionStart;
 	private int lastPlayerMember = Integer.MIN_VALUE;
@@ -252,6 +268,7 @@ public class MembershipCountdownPlugin extends Plugin
 		lastInterruption = "PLUGIN_START";
 		sessionStart = nowSeconds();
 		currentDays = -1;
+		lastRunWall = NO_RUN; // not running while turned off: start a new baseline
 		inactiveThisSession = false;
 		loginGainedDays = 0;
 		lastRedemptionMessageAt = 0;
@@ -297,6 +314,7 @@ public class MembershipCountdownPlugin extends Plugin
 	@Subscribe
 	public void onGameStateChanged(GameStateChanged event)
 	{
+		checkObservationGap();
 		switch (event.getGameState())
 		{
 			case LOGIN_SCREEN:
@@ -328,10 +346,54 @@ public class MembershipCountdownPlugin extends Plugin
 	}
 
 	@Subscribe
+	public void onGameTick(GameTick event)
+	{
+		checkObservationGap();
+		if (interrupted && PAUSE.equals(lastInterruption) && client.getGameState() == GameState.LOGGED_IN
+			&& --resumeTicksLeft <= 0)
+		{
+			// Still connected: the server kept ticking for a minute, so what it sent during the pause has arrived.
+			interrupted = false;
+			sessionStart = nowSeconds();
+			debug("Session resumed after a pause: " + gameSnapshot());
+		}
+	}
+
+	/**
+	 * Refreshes run every second, so a longer silence (or a system clock jump) means the computer slept or the
+	 * process was paused and the day counter was not watched meanwhile. Interrupts observation before anything
+	 * can judge the estimate on the resumed clock or a value cached before the pause (fixed in V1.3.1). Wall time
+	 * catches a sleep that monotonic time skips (Linux, macOS); monotonic time catches the rest.
+	 */
+	private void checkObservationGap()
+	{
+		long wall = wallMillis.getAsLong();
+		long mono = monoNanos.getAsLong();
+		if (lastRunWall != NO_RUN)
+		{
+			long wallStep = wall - lastRunWall;
+			long monoStep = (mono - lastRunMono) / 1_000_000;
+			if (Math.abs(wallStep) > OBSERVATION_GAP_MILLIS || monoStep > OBSERVATION_GAP_MILLIS)
+			{
+				if (!interrupted)
+				{
+					debug("Observation gap: wall clock " + wallStep / 1000 + " s, monotonic " + monoStep / 1000
+						+ " s since the last refresh; waiting for fresh game data");
+				}
+				markInterrupted(PAUSE);
+				resumeTicksLeft = RESUME_GAME_TICKS;
+			}
+		}
+		lastRunWall = wall;
+		lastRunMono = mono;
+	}
+
+	@Subscribe
 	public void onVarbitChanged(VarbitChanged event)
 	{
 		if (event.getVarpId() == VarPlayerID.ACCOUNT_CREDIT && testModeDays == null)
 		{
+			checkObservationGap();
 			onGameDays(client.getVarpValue(VarPlayerID.ACCOUNT_CREDIT));
 			refresh();
 		}
@@ -388,9 +450,12 @@ public class MembershipCountdownPlugin extends Plugin
 			debug("Repeated redemption message ignored");
 			return;
 		}
-		if (!inactiveThisSession || currentDays > 0)
+		// A confirmed expiry already proves the old period ended; wait only until late game days would have arrived,
+		// in case membership was renewed elsewhere since (V1.3.1).
+		boolean expiryConfirmed = expiredAt > 0 && gameDaysUsable() && now - sessionStart >= WAITING_SECONDS;
+		if (currentDays > 0 || (!inactiveThisSession && !expiryConfirmed))
 		{
-			// Only a settled session without membership gives a trustworthy start; otherwise days may already run.
+			// Without either, membership days may already be running: no trustworthy start.
 			debug("Redemption message (" + days + " days) without a settled no-membership session; not used for an estimate");
 			return;
 		}
@@ -1473,6 +1538,7 @@ public class MembershipCountdownPlugin extends Plugin
 	/** Recomputes what to show for the active mode and updates the widget, status and warnings. */
 	private void refresh()
 	{
+		checkObservationGap();
 		shownEstimate = -1;
 		if (activeProfileKey == null)
 		{
@@ -1502,6 +1568,15 @@ public class MembershipCountdownPlugin extends Plugin
 		int days = currentDays;
 		if (mode == TrackingMode.SMART && days > 0)
 		{
+			if (expiredAt == 0 && pendingAt == 0 && now - sessionStart >= SmartTracker.SETTLE_SECONDS
+				&& smart.recoverLateMissedRollover(days, now))
+			{
+				// Watch for the next predicted day change from now on, so the verdict cannot repeat at once.
+				lastDayChangeAt = now;
+				saveSmart();
+				debug("Smart Tracking estimate restored: it was dropped long after its predicted day change (not "
+					+ "watched live) and the game's " + days + " day(s) fit it");
+			}
 			long unchangedSince = unchangedSince();
 			if (smart.checkProvisional(days, now))
 			{
@@ -1512,7 +1587,14 @@ public class MembershipCountdownPlugin extends Plugin
 			else if (smart.checkContradiction(unchangedSince, now))
 			{
 				saveSmart();
-				debug("A predicted rollover passed without a day change; Smart Tracking marked insufficient");
+				debug("A predicted rollover passed without a day change; " + (smart.timingUncertain()
+					? "established estimate kept as provisional" : "Smart Tracking marked insufficient"));
+				// A kept estimate is checked against the game's days at once, before it is ever shown (V1.3.1).
+				if (smart.checkProvisional(days, now))
+				{
+					saveSmart();
+					debug("Kept estimate dropped (" + smart.getInvalidation().reason + "); the game reports " + days + " day(s)");
+				}
 			}
 			else if (smart.checkExpiryPassed(days, now))
 			{
@@ -1841,9 +1923,9 @@ public class MembershipCountdownPlugin extends Plugin
 		if (smartStatus)
 		{
 			text.append(BR).append("Learning progress: ");
-			if (confidence == SmartTracker.Confidence.INSUFFICIENT_DATA)
+			if (confidence == SmartTracker.Confidence.INSUFFICIENT_DATA || smart.timingUncertain())
 			{
-				text.append("on hold");
+				text.append("on hold"); // a kept estimate's run no longer counts until a new live day change
 			}
 			else
 			{
@@ -1883,6 +1965,10 @@ public class MembershipCountdownPlugin extends Plugin
 	/** Which data a provisional estimate comes from, for the tooltip. */
 	private String provisionalSource()
 	{
+		if (smart.timingUncertain())
+		{
+			return "A predicted day change did not come;" + BR + "kept from earlier day changes.";
+		}
 		if (smart.acceptedCount() == 0)
 		{
 			return "Based on Bond or membership activation.";

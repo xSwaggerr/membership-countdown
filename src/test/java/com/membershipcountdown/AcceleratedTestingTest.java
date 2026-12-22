@@ -93,8 +93,8 @@ public class AcceleratedTestingTest extends PluginTestHarness
 		System.out.println(report.format());
 		System.out.printf("Headless run of all scenarios: %.3f s%n", (System.nanoTime() - started) / 1e9);
 		assertTrue(report.format(), report.allPassed());
-		assertEquals(40, report.results.size());
-		assertTrue("checks really ran: " + report.passed(), report.passed() > 150);
+		assertEquals(44, report.results.size());
+		assertEquals("every check ran", 397, report.passed());
 		assertNothingLeaked();
 
 		plugin.exitTestMode();
@@ -321,7 +321,7 @@ public class AcceleratedTestingTest extends PluginTestHarness
 		Map<String, String> before = settings();
 		TestReport report = run(AcceleratedScenarios.all());
 		assertTrue(report.format(), report.allPassed());
-		assertEquals(40, report.results.size());
+		assertEquals(44, report.results.size());
 		assertEquals("settings only read", before, settings());
 		assertNothingLeaked();
 	}

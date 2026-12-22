@@ -70,7 +70,7 @@ public interface MembershipCountdownTestModeConfig extends Config
 
 	@ConfigItem(keyName = SKIP_DAY, name = "Skip a day (missed rollover)",
 		description = "Moves the simulated clock forward 24 h 15 min WITHOUT a day change, so Smart Tracking "
-			+ "should report Insufficient data. Unticks itself.", position = 4)
+			+ "keeps an established estimate as Provisional (a second skip: Insufficient data). Unticks itself.", position = 4)
 	default boolean skipDay()
 	{
 		return false;

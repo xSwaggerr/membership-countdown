@@ -105,7 +105,7 @@ public class InformationSectionTest extends PluginTestHarness
 	{
 		String gradle = new String(Files.readAllBytes(Paths.get("build.gradle")), StandardCharsets.UTF_8);
 		assertTrue(gradle.contains("version = '" + MembershipCountdownConfig.VERSION + "'"));
-		assertEquals("1.3.0", MembershipCountdownConfig.VERSION);
+		assertEquals("1.3.1", MembershipCountdownConfig.VERSION);
 		assertEquals("TEST MODE reports use the same constant", MembershipCountdownConfig.VERSION, TestReport.PLUGIN_VERSION);
 	}
 

@@ -7,6 +7,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import net.runelite.api.ChatMessageType;
+import net.runelite.api.GameState;
 import net.runelite.api.events.ChatMessage;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
@@ -261,7 +262,7 @@ public class PendingActivationTest extends PluginTestHarness
 		assertEquals(Confidence.LEARNING, savedSmart(A).confidence());
 		assertEquals(0, savedSmart(A).getObservations().size());
 		assertEquals("Membership: 14 days left", widgetText);
-		assertEquals("<col=ff981f>Membership Countdown v1.3.0</col></br></br>Mode: Smart Tracking</br>Status: Learning"
+		assertEquals("<col=ff981f>Membership Countdown v1.3.1</col></br></br>Mode: Smart Tracking</br>Status: Learning"
 			+ "</br></br>Learning progress: 0 of 2</br>Waiting for a live day change.</br>Day changes seen live: 0", tooltip());
 		verify(notifier, times(1)).notify("Membership renewed: the game reports 14 days.");
 	}
@@ -366,5 +367,202 @@ public class PendingActivationTest extends PluginTestHarness
 		logout();
 		login(A);
 		verify(client, times(1)).addChatMessage(any(), anyString(), contains("was not saved"), any());
+	}
+
+	// --- 1.3.1: redemption before the session settled, on a character whose membership is confirmed expired ---
+
+	private static final long EXPIRED_AT = T0 - 1500;
+
+	/** Six accepted live day changes of the ended period, its last known day and the expiry marker. */
+	private void expiredCharacter(String profile)
+	{
+		smartCharacter(profile);
+		StringBuilder old = new StringBuilder("1|0|");
+		for (int left = 6; left >= 1; left--)
+		{
+			old.append(left < 6 ? ";" : "").append(left + 1).append(',').append(left).append(',')
+				.append(EXPIRED_AT - left * DAY_S).append(",1,SESSION,1");
+		}
+		saveFor(profile, AccountMembershipStore.SMART_TRACKING_KEY, old.toString());
+		saveFor(profile, AccountMembershipStore.LAST_KNOWN_DAYS_KEY, "1");
+		saveFor(profile, AccountMembershipStore.EXPIRED_AT_KEY, Long.toString(EXPIRED_AT));
+	}
+
+	private void redeemAfterExpiry(int secondsIntoSession)
+	{
+		expiredCharacter(A);
+		gameDays = 0;
+		widgetText = NONE;
+		login(A);
+		refreshTicks(secondsIntoSession);
+		gameConfirmsRedemption();
+	}
+
+	@Test
+	public void reportedBondRedeemed92SecondsAfterStartAfterExpiry()
+	{
+		expiredCharacter(A);
+		restartPlugin(); // the full client restart before the redemption
+		gameDays = 0;
+		widgetText = NONE;
+		login(A);
+		refreshTicks(92);
+		assertEquals(TrackingStatus.EXPIRED, plugin.currentStatus());
+		assertEquals(6, savedSmart(A).acceptedCount());
+		gameConfirmsRedemption();
+		assertEquals((T0 + 92) + ",14", pending(A));
+		assertEquals(TrackingStatus.MEMBERSHIP_PENDING, plugin.currentStatus());
+		assertEquals("no countdown before the game confirms the days", NONE, widgetText);
+		assertEquals("old period kept until then", 6, savedSmart(A).acceptedCount());
+
+		refreshTicks(61); // the session settles meanwhile; relog a minute after the redemption
+		relogWith14(A);
+		refreshTicks(125);
+		assertEquals(TrackingStatus.SMART_PROVISIONAL, plugin.currentStatus());
+		assertEquals("from the redemption, not the login", T0 + 92, savedSmart(A).getActivationEpoch());
+		assertEquals(T0 + 92 + 14 * DAY_S, savedSmart(A).estimatedExpiry());
+		assertEquals(0, savedSmart(A).acceptedCount());
+		assertNull(savedFor(A, AccountMembershipStore.EXPIRED_AT_KEY));
+		assertNull(pending(A));
+		assertEquals("Membership: ~13d 23h 56m", widgetText);
+	}
+
+	@Test
+	public void redemptionAfterExpiryIsUsedOnceDaysHadTimeToArrive()
+	{
+		for (int seconds : new int[] {60, 119, 120, 200})
+		{
+			long start = clock.instant().getEpochSecond();
+			redeemAfterExpiry(seconds);
+			assertEquals(seconds + " s", (start + seconds) + ",14", pending(A));
+			relogWith14(A);
+			assertEquals(seconds + " s", Confidence.PROVISIONAL, savedSmart(A).confidence());
+			assertEquals(seconds + " s", start + seconds + 14 * DAY_S, savedSmart(A).estimatedExpiry());
+			logout();
+		}
+	}
+
+	@Test
+	public void earlyRedemptionAfterExpirySurvivesARestartBeforeTheDaysArrive()
+	{
+		redeemAfterExpiry(92);
+		logout();
+		restartPlugin();
+		advance(Duration.ofMinutes(30));
+		assertEquals((T0 + 92) + ",14", pending(A));
+		relogWith14(A);
+		assertEquals(T0 + 92 + 14 * DAY_S, savedSmart(A).estimatedExpiry());
+		assertEquals(TrackingStatus.SMART_PROVISIONAL, plugin.currentStatus());
+	}
+
+	@Test
+	public void earlyRedemptionAfterExpiryThatDisagreesWithTheGameIsNotUsed()
+	{
+		redeemAfterExpiry(92);
+		relogWithDays(A, 28, null);
+		assertEquals(Confidence.LEARNING, savedSmart(A).confidence());
+		assertEquals("Membership: 28 days left", widgetText);
+		assertNull(pending(A));
+	}
+
+	@Test
+	public void staleExpiryMarkerWithDaysStillLoadingIsNotAnActivation()
+	{
+		// Renewed elsewhere for 14 days: the marker is stale and the login's 0 is only missing data.
+		redeemAfterExpiry(59);
+		assertNull(pending(A));
+		serverSetsDays(14); // the other purchase arrives; it would have matched the message's 14 days
+		assertEquals(Confidence.LEARNING, savedSmart(A).confidence());
+		assertEquals(-1, savedSmart(A).estimatedExpiry());
+	}
+
+	@Test
+	public void staleExpiryMarkerIsClearedByTheGamesDaysBeforeTheRedemption()
+	{
+		expiredCharacter(A);
+		gameDays = 0;
+		login(A);
+		serverSetsDays(14); // renewed elsewhere, reported normally right after the login
+		refreshTicks(92);
+		gameConfirmsRedemption();
+		assertNull("already a member: an extension, not an activation", pending(A));
+		assertEquals(Confidence.LEARNING, savedSmart(A).confidence());
+	}
+
+	@Test
+	public void earlyRedemptionWithoutAnExpiryMarkerIsStillNotUsed()
+	{
+		smartCharacter(A);
+		saveFor(A, AccountMembershipStore.LAST_KNOWN_DAYS_KEY, "1");
+		gameDays = 0;
+		login(A);
+		refreshTicks(119);
+		gameConfirmsRedemption();
+		assertNull(pending(A));
+	}
+
+	@Test
+	public void redemptionAfterExpiryInAnInterruptedOrFreshSessionIsNotUsed()
+	{
+		expiredCharacter(A);
+		gameDays = 0;
+		login(A);
+		refreshTicks(92);
+		setGameState(GameState.CONNECTION_LOST);
+		gameConfirmsRedemption();
+		assertNull("connection lost", pending(A));
+		setGameState(GameState.LOGGED_IN);
+		refreshTicks(59);
+		gameConfirmsRedemption();
+		assertNull("the wait starts again after a reconnect", pending(A));
+		refreshTicks(10);
+		suspendComputer(Duration.ofMinutes(5));
+		plugin.scheduleRefresh();
+		gameConfirmsRedemption();
+		assertNull("computer sleep", pending(A));
+	}
+
+	@Test
+	public void duplicateEarlyRedemptionMessagesNeverMoveTheActivation()
+	{
+		redeemAfterExpiry(92);
+		refreshTicks(9);
+		gameConfirmsRedemption();
+		assertEquals("repeat of the same message", (T0 + 92) + ",14", pending(A));
+		refreshTicks(60);
+		gameConfirmsRedemption();
+		assertEquals("a later one is another Bond: more days, same start", (T0 + 92) + ",28", pending(A));
+	}
+
+	@Test
+	public void earlyRedemptionStaysWithItsCharacter()
+	{
+		redeemAfterExpiry(92);
+		logout();
+		expiredCharacter(B);
+		relogWith14(B);
+		assertNull(pending(B));
+		assertEquals("B redeemed nothing", Confidence.LEARNING, savedSmart(B).confidence());
+		assertEquals((T0 + 92) + ",14", pending(A));
+		relogWith14(A);
+		assertEquals(T0 + 92, savedSmart(A).getActivationEpoch());
+	}
+
+	@Test
+	public void testModeMessagesNeverTouchTheExpiredCharactersRealData()
+	{
+		expiredCharacter(A);
+		String smart = savedFor(A, AccountMembershipStore.SMART_TRACKING_KEY);
+		gameDays = 0;
+		login(A);
+		refreshTicks(92);
+		assertTrue(plugin.enterTestMode(clock, () -> 0));
+		gameConfirmsRedemption();
+		refreshTicks(130);
+		plugin.simulateGameMessage(ChatMessageType.GAMEMESSAGE, "", ExpirationScenario.REDEMPTION_MESSAGE);
+		plugin.exitTestMode();
+		assertNull(pending(A));
+		assertEquals(Long.toString(EXPIRED_AT), savedFor(A, AccountMembershipStore.EXPIRED_AT_KEY));
+		assertEquals(smart, savedFor(A, AccountMembershipStore.SMART_TRACKING_KEY));
 	}
 }

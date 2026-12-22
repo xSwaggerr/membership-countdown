@@ -109,13 +109,13 @@ public class TestModeAcceleratedControlsTest extends PluginTestHarness
 	public void runAllProducesAPassingReportAndACleanSimulation()
 	{
 		press(MembershipCountdownTestModeConfig.RUN_ALL);
-		ticks(41); // instant: one scenario per tick
+		ticks(45); // instant: one scenario per tick
 		String report = lastReport();
 		assertNotNull(report);
 		assertTrue(report, report.contains("- Scenario G: PASS"));
 		assertTrue(report, report.contains("- Full membership lifecycle: PASS"));
 		assertTrue(report, report.contains("Failed checks: 0"));
-		verify(client).addChatMessage(any(), anyString(), contains("automated test finished - PASS: 40/40 scenarios"), any());
+		verify(client).addChatMessage(any(), anyString(), contains("automated test finished - PASS: 44/44 scenarios"), any());
 		verify(notifier, never()).notify(anyString());
 		assertTrue("manual TEST MODE continues", plugin.isTestModeActive());
 		assertEquals("TEST MODE: 14 days left", widgetText);
@@ -338,5 +338,45 @@ public class TestModeAcceleratedControlsTest extends PluginTestHarness
 		// The log keeps the raw values.
 		assertTrue(log, log.contains("Check: tooltip contains 'a | b'"));
 		assertTrue(log, log.contains("<col=ff981f>"));
+	}
+
+	@Test
+	public void skipADaySimulatesAMissedRolloverWatchedLive()
+	{
+		// 1.3.1: simulated clock jumps are not execution pauses (those are measured on the real clock), so this
+		// button still models a live session in which the predicted day change never comes.
+		press(MembershipCountdownTestModeConfig.ROLLOVER);
+		press(MembershipCountdownTestModeConfig.ROLLOVER);
+		plugin.scheduleRefresh();
+		assertEquals(TrackingStatus.SMART_ESTIMATED, plugin.currentStatus());
+		String before = plugin.currentTooltip();
+		press(MembershipCountdownTestModeConfig.SKIP_DAY);
+		plugin.scheduleRefresh();
+		// 1.3.1: an established estimate is kept as Provisional (was Insufficient data), same expiration.
+		assertEquals(TrackingStatus.SMART_PROVISIONAL, plugin.currentStatus());
+		String tooltip = plugin.currentTooltip();
+		assertTrue(tooltip, tooltip.contains("A predicted day change did not come;</br>kept from earlier day changes."));
+		assertTrue(tooltip, tooltip.contains("Day changes seen live: 2"));
+		String expiration = before.substring(before.indexOf("Estimated expiration:"), before.indexOf("Estimated expiration:") + 50);
+		assertTrue("same expiration: " + tooltip, tooltip.contains(expiration));
+		press(MembershipCountdownTestModeConfig.SKIP_DAY); // a second day without a day change: the days no longer fit
+		plugin.scheduleRefresh();
+		assertEquals(TrackingStatus.SMART_INSUFFICIENT_DATA, plugin.currentStatus());
+	}
+
+	@Test
+	public void realPauseDuringTestModeLeavesRealDataAlone()
+	{
+		java.util.Map<String, String> real = new java.util.TreeMap<>(config);
+		real.keySet().removeIf(k -> !k.contains(A));
+		press(MembershipCountdownTestModeConfig.ROLLOVER);
+		suspendComputer(java.time.Duration.ofHours(10));
+		plugin.scheduleRefresh();
+		serverTicks(MembershipCountdownPlugin.RESUME_GAME_TICKS + 5);
+		assertTrue(plugin.isTestModeActive());
+		java.util.Map<String, String> after = new java.util.TreeMap<>(config);
+		after.keySet().removeIf(k -> !k.contains(A) || k.contains(MembershipCountdownPlugin.TEST_MODE_GROUP));
+		real.keySet().removeIf(k -> k.contains(MembershipCountdownPlugin.TEST_MODE_GROUP));
+		assertEquals("no real character key changed", real, after);
 	}
 }

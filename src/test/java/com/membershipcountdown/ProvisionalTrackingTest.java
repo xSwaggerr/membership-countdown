@@ -102,7 +102,7 @@ public class ProvisionalTrackingTest extends PluginTestHarness
 
 		advance(Duration.ofSeconds(1));
 		assertEquals("Membership: ~13d 23h 59m 59s", widgetText);
-		assertEquals("<col=ff981f>Membership Countdown v1.3.0</col></br></br>Mode: Smart Tracking</br>Status: Provisional"
+		assertEquals("<col=ff981f>Membership Countdown v1.3.1</col></br></br>Mode: Smart Tracking</br>Status: Provisional"
 			+ "</br></br>Estimated expiration:</br>15 Mar 2030, 10:02 (UTC)"
 			+ "</br></br>Next expected day change:</br>2 Mar 2030, 10:02 (UTC)"
 			+ "</br></br>Learning progress: 0 of 2</br>Based on Bond or membership activation."

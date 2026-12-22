@@ -197,7 +197,9 @@ public class TooltipTest extends PluginTestHarness
 	@Test
 	public void droppedEstimateShowsWhyAndNoPrediction()
 	{
-		smartCharacter("3|1|0,0|ROLLOVER_MISSED," + (T0 - 600) + ",0,0|" + rollover(15, T0 - 3600 - D), 14);
+		// Dropped as live watching drops it: 1 s after the predicted day change + 10 min grace (1.3.1: a later
+		// verdict could not have been watched live and would be restored).
+		smartCharacter("3|1|0,0|ROLLOVER_MISSED," + (T0 - 3600 + 601) + ",0,0|" + rollover(15, T0 - 3600 - D), 14);
 		assertShows("Status: Insufficient data", "Learning progress: on hold" + BR + "Previous estimate dropped:" + BR
 			+ "A predicted rollover did not happen." + BR + "Waiting for a live day change.", "Day changes seen live: 1");
 		assertHides("Estimated expiration", "day change:", "expected at");
@@ -232,8 +234,11 @@ public class TooltipTest extends PluginTestHarness
 		advance(Duration.ofMinutes(30)); // 10:32, the game has not changed yet
 		assertShows("Status: Estimated", "Day change expected at 10:30 (UTC)" + BR + "Waiting for the game to update.");
 		advance(Duration.ofMinutes(10)); // past the existing grace period: contradicted
-		assertShows("Status: Insufficient data");
-		assertHides("expected at", "day change:", "Estimated expiration");
+		// 1.3.1: the established estimate is kept as Provisional (was Insufficient data), without a prediction.
+		assertShows("Status: Provisional", "Estimated expiration:", "Learning progress: on hold" + BR
+			+ "A predicted day change did not come;" + BR + "kept from earlier day changes." + BR
+			+ "~ Provisional, not a confirmed expiration", "Day changes seen live: 2");
+		assertHides("expected at", "day change:", "2 of 2");
 	}
 
 	@Test

@@ -83,11 +83,11 @@ public class ProfileSwitchVersionTest extends PluginTestHarness
 	public void noRecordThenCurrentProfileBeforeLoginSaysNothing()
 	{
 		startAtLoginScreen(null);
-		switchProfile("1.3.0");
+		switchProfile("1.3.1");
 		loginA();
 		assertEquals(0, welcomes());
 		assertEquals(0, updates());
-		assertEquals("1.3.0", config.get(MARKER));
+		assertEquals("1.3.1", config.get(MARKER));
 	}
 
 	@Test
@@ -95,7 +95,7 @@ public class ProfileSwitchVersionTest extends PluginTestHarness
 	{
 		saveFor(A, AccountMembershipStore.LAST_KNOWN_DAYS_KEY, "14");
 		startAtLoginScreen("1.2.0");
-		switchProfile("1.3.0");
+		switchProfile("1.3.1");
 		loginA();
 		assertEquals(0, updates());
 		assertEquals(0, welcomes());
@@ -105,11 +105,11 @@ public class ProfileSwitchVersionTest extends PluginTestHarness
 	public void currentThenOlderProfileBeforeLoginAnnouncesThatProfilesUpdateOnce()
 	{
 		saveFor(A, AccountMembershipStore.LAST_KNOWN_DAYS_KEY, "14");
-		startAtLoginScreen("1.3.0");
+		startAtLoginScreen("1.3.1");
 		switchProfile("1.2.0");
 		loginA();
-		assertTrue(chat().contains("Membership Countdown: Updated from v1.2.0 to v1.3.0! Check GitHub for what's new."));
-		assertEquals("1.3.0", config.get(MARKER));
+		assertTrue(chat().contains("Membership Countdown: Updated from v1.2.0 to v1.3.1! Check GitHub for what's new."));
+		assertEquals("1.3.1", config.get(MARKER));
 		logout();
 		loginA();
 		restartPlugin();
@@ -122,16 +122,16 @@ public class ProfileSwitchVersionTest extends PluginTestHarness
 	public void manySwitchesBeforeLoginUseTheLastProfile()
 	{
 		startAtLoginScreen(null);
-		switchProfile("1.3.0");
+		switchProfile("1.3.1");
 		switchProfile("1.2.0");
-		switchProfile("1.3.0"); // last: current version
+		switchProfile("1.3.1"); // last: current version
 		loginA();
 		assertEquals(0, welcomes());
 		assertEquals(0, updates());
 
-		startAtLoginScreen("1.3.0");
+		startAtLoginScreen("1.3.1");
 		switchProfile(null);
-		switchProfile("1.3.0");
+		switchProfile("1.3.1");
 		switchProfile(null); // last: no record, and A has saved data from the login above
 		loginA();
 		assertEquals("no stale record left from an earlier profile", 1, updates());
@@ -146,7 +146,7 @@ public class ProfileSwitchVersionTest extends PluginTestHarness
 		rsProfile = null;
 		setGameState(GameState.LOGGED_IN);
 		advance(Duration.ofSeconds(1));
-		switchProfile("1.3.0");
+		switchProfile("1.3.1");
 		profileKeyArrives(A);
 		advance(Duration.ofSeconds(1));
 		assertEquals(0, welcomes());
@@ -160,9 +160,9 @@ public class ProfileSwitchVersionTest extends PluginTestHarness
 		loginA();
 		assertEquals(1, welcomes());
 		switchProfile(null);
-		assertEquals("recorded silently in the new profile", "1.3.0", config.get(MARKER));
+		assertEquals("recorded silently in the new profile", "1.3.1", config.get(MARKER));
 		switchProfile("1.2.0");
-		assertEquals("1.3.0", config.get(MARKER));
+		assertEquals("1.3.1", config.get(MARKER));
 		assertEquals(1, welcomes());
 		assertEquals(0, updates());
 	}
@@ -170,7 +170,7 @@ public class ProfileSwitchVersionTest extends PluginTestHarness
 	@Test
 	public void switchInTestModeNeverAnnouncesOrTouchesData()
 	{
-		startAtLoginScreen("1.3.0");
+		startAtLoginScreen("1.3.1");
 		loginA();
 		Map<String, String> before = characterData(A);
 		assertTrue(plugin.enterTestMode(new AdjustableClock(Clock.fixed(Instant.ofEpochSecond(T0), ZoneOffset.UTC), 0), () -> 14));
@@ -183,7 +183,7 @@ public class ProfileSwitchVersionTest extends PluginTestHarness
 		advance(Duration.ofSeconds(1));
 		assertEquals(0, welcomes());
 		assertEquals(0, updates());
-		assertEquals("1.3.0", config.get(MARKER));
+		assertEquals("1.3.1", config.get(MARKER));
 		assertEquals(before, characterData(A));
 		for (String key : config.keySet())
 		{
@@ -198,7 +198,7 @@ public class ProfileSwitchVersionTest extends PluginTestHarness
 		saveFor(A, MembershipCountdownConfig.TRACKING_MODE_KEY, "SMART");
 		Map<String, String> before = characterData(A);
 		startAtLoginScreen(null);
-		switchProfile("1.3.0");
+		switchProfile("1.3.1");
 		switchProfile(null);
 		assertEquals(before, characterData(A));
 		assertNull("nothing recorded before a character load", config.get(MARKER));

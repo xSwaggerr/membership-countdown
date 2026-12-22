@@ -86,7 +86,7 @@ public class WelcomeMessageTest extends PluginTestHarness
 		assertTrue(chat.toString(), at >= 0);
 		assertEquals(MembershipCountdownPlugin.welcomeLines(), chat.subList(at, at + MembershipCountdownPlugin.welcomeLines().size()));
 		assertEquals(0, updates());
-		assertEquals("1.3.0", config.get(MARKER));
+		assertEquals("1.3.1", config.get(MARKER));
 		// Every first load saves the default mode for the character (as before 1.3.0); the welcome changes nothing.
 		assertEquals("default mode kept", "AUTOMATIC", savedFor(A, MembershipCountdownConfig.TRACKING_MODE_KEY));
 		assertNull(savedFor(A, MembershipCountdownConfig.TIME_ZONE_KEY));
@@ -130,7 +130,7 @@ public class WelcomeMessageTest extends PluginTestHarness
 		profileKeyArrives(A);
 		advance(Duration.ofSeconds(1));
 		assertEquals(1, welcomes());
-		assertEquals("1.3.0", config.get(MARKER));
+		assertEquals("1.3.1", config.get(MARKER));
 	}
 
 	@Test
@@ -145,7 +145,7 @@ public class WelcomeMessageTest extends PluginTestHarness
 		loginA();
 		assertEquals(2, updates());
 		logout();
-		startWithMarker("1.3.0");
+		startWithMarker("1.3.1");
 		loginA();
 		assertEquals(2, updates());
 		assertEquals(0, welcomes());
@@ -158,7 +158,7 @@ public class WelcomeMessageTest extends PluginTestHarness
 		{
 			startWithMarker(marker); // no saved character data either
 			loginA();
-			assertEquals(marker, "1.3.0", config.get(MARKER));
+			assertEquals(marker, "1.3.1", config.get(MARKER));
 			logout();
 		}
 		assertEquals(0, welcomes());
@@ -196,7 +196,7 @@ public class WelcomeMessageTest extends PluginTestHarness
 		loginA();
 		switchRuneLiteProfile(Collections.emptyMap()); // a profile without a record: recorded silently
 		runClientThread();
-		assertEquals("1.3.0", config.get(MARKER));
+		assertEquals("1.3.1", config.get(MARKER));
 		restartPlugin();
 		advance(Duration.ofSeconds(1));
 		assertEquals(1, welcomes());
@@ -209,7 +209,7 @@ public class WelcomeMessageTest extends PluginTestHarness
 		startWithMarker(null);
 		loginA();
 		assertEquals(0, welcomes());
-		assertEquals("decided: recorded", "1.3.0", config.get(MARKER));
+		assertEquals("decided: recorded", "1.3.1", config.get(MARKER));
 		userSelects("warningsEnabled", "true");
 		logout();
 		loginA();
@@ -237,7 +237,7 @@ public class WelcomeMessageTest extends PluginTestHarness
 		plugin.restartTestMode(new AdjustableClock(Clock.fixed(Instant.ofEpochSecond(T0), ZoneOffset.UTC), 0), () -> 3);
 		plugin.exitTestMode();
 		assertEquals(1, welcomes());
-		assertEquals("1.3.0", config.get(MARKER));
+		assertEquals("1.3.1", config.get(MARKER));
 		assertEquals(before, characterData(A));
 		for (String key : config.keySet())
 		{
@@ -248,7 +248,7 @@ public class WelcomeMessageTest extends PluginTestHarness
 	@Test
 	public void theWelcomeChangesNoCharacterData()
 	{
-		startWithMarker("1.3.0");
+		startWithMarker("1.3.1");
 		loginA();
 		logout();
 		Map<String, String> before = characterData(A);

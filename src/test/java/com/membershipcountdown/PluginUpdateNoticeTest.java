@@ -27,8 +27,8 @@ public class PluginUpdateNoticeTest extends PluginTestHarness
 {
 	private static final long T0 = 1898589600L; // 2030-03-01T10:00:00Z
 	private static final String MARKER = G + "." + MembershipCountdownConfig.INSTALLED_VERSION_KEY;
-	private static final String FROM_123 = "Membership Countdown: Updated from v1.2.3 to v1.3.0! Check GitHub for what's new.";
-	private static final String UNKNOWN_PREVIOUS = "Membership Countdown: Updated to v1.3.0! Check GitHub for what's new.";
+	private static final String FROM_123 = "Membership Countdown: Updated from v1.2.3 to v1.3.1! Check GitHub for what's new.";
+	private static final String UNKNOWN_PREVIOUS = "Membership Countdown: Updated to v1.3.1! Check GitHub for what's new.";
 
 	@Override
 	Clock baseClock()
@@ -78,7 +78,7 @@ public class PluginUpdateNoticeTest extends PluginTestHarness
 		loginA();
 		verify(client).addChatMessage(any(), eq(""), eq(FROM_123), any());
 		verifyNotices(1);
-		assertEquals("1.3.0", config.get(MARKER));
+		assertEquals("1.3.1", config.get(MARKER));
 	}
 
 	@Test
@@ -89,7 +89,7 @@ public class PluginUpdateNoticeTest extends PluginTestHarness
 		loginA();
 		verify(client).addChatMessage(any(), eq(""), eq(UNKNOWN_PREVIOUS), any());
 		verifyNotices(1);
-		assertEquals("1.3.0", config.get(MARKER));
+		assertEquals("1.3.1", config.get(MARKER));
 	}
 
 	@Test
@@ -100,14 +100,14 @@ public class PluginUpdateNoticeTest extends PluginTestHarness
 		config.put(G + ".notifyPluginUpdate", "true");
 		loginA();
 		verifyNotices(0);
-		assertEquals("recorded silently", "1.3.0", config.get(MARKER));
+		assertEquals("recorded silently", "1.3.1", config.get(MARKER));
 	}
 
 	@Test
 	public void sameVersionRestartsSayNothing()
 	{
 		existingCharacter(A);
-		startWithMarker("1.3.0");
+		startWithMarker("1.3.1");
 		loginA();
 		restartPlugin();
 		advance(Duration.ofSeconds(1));
@@ -161,7 +161,7 @@ public class PluginUpdateNoticeTest extends PluginTestHarness
 		config.put(G + ".warningsEnabled", "false");
 		startWithMarker("1.2.3");
 		loginA();
-		assertEquals("1.3.0", config.get(MARKER));
+		assertEquals("1.3.1", config.get(MARKER));
 		userSelects("warningsEnabled", "true");
 		logout();
 		loginA();
@@ -178,7 +178,7 @@ public class PluginUpdateNoticeTest extends PluginTestHarness
 		startWithMarker("1.2.3");
 		loginA();
 		verifyNotices(0);
-		assertEquals("1.3.0", config.get(MARKER));
+		assertEquals("1.3.1", config.get(MARKER));
 		userSelects("notifyPluginUpdate", "true");
 		restartPlugin();
 		advance(Duration.ofSeconds(1));
@@ -193,7 +193,7 @@ public class PluginUpdateNoticeTest extends PluginTestHarness
 		{
 			startWithMarker(marker);
 			loginA();
-			assertEquals(marker, "1.3.0", config.get(MARKER));
+			assertEquals(marker, "1.3.1", config.get(MARKER));
 			logout();
 		}
 		verifyNotices(0);
@@ -210,10 +210,12 @@ public class PluginUpdateNoticeTest extends PluginTestHarness
 		assertNull(MembershipCountdownPlugin.parseVersion("1.3.0-beta"));
 		assertNull(MembershipCountdownPlugin.parseVersion(""));
 		assertNull(MembershipCountdownPlugin.parseVersion(null));
-		assertEquals("Updated from v1.2.10 to v1.3.0! Check GitHub for what's new.",
+		assertEquals("Updated from v1.2.10 to v1.3.1! Check GitHub for what's new.",
 			MembershipCountdownPlugin.updateNotice("1.2.10", false));
-		assertNull("1.10.0 is newer than 1.3.0", MembershipCountdownPlugin.updateNotice("1.10.0", true));
-		assertNull(MembershipCountdownPlugin.updateNotice("1.3", true));
+		assertNull("1.10.0 is newer than 1.3.1", MembershipCountdownPlugin.updateNotice("1.10.0", true));
+		assertNull("the current version itself", MembershipCountdownPlugin.updateNotice("1.3.1", true));
+		assertEquals("a short record is compared part by part (1.3 = 1.3.0, older than 1.3.1)",
+			"Updated from v1.3 to v1.3.1! Check GitHub for what's new.", MembershipCountdownPlugin.updateNotice("1.3", true));
 		assertNull("no record, new installation", MembershipCountdownPlugin.updateNotice(null, false));
 		assertNull("an empty record is unreadable, not missing", MembershipCountdownPlugin.updateNotice("", true));
 	}
@@ -230,7 +232,7 @@ public class PluginUpdateNoticeTest extends PluginTestHarness
 		generalReset(true, true);
 		restartPlugin();
 		advance(Duration.ofSeconds(1));
-		assertEquals("1.3.0", config.get(MARKER));
+		assertEquals("1.3.1", config.get(MARKER));
 		verifyNotices(1);
 	}
 
@@ -242,7 +244,7 @@ public class PluginUpdateNoticeTest extends PluginTestHarness
 		loginA();
 		switchRuneLiteProfile(Collections.emptyMap()); // another settings profile, with no version record
 		runClientThread();
-		assertEquals("recorded silently in that profile", "1.3.0", config.get(MARKER));
+		assertEquals("recorded silently in that profile", "1.3.1", config.get(MARKER));
 		switchRuneLiteProfile(Collections.singletonMap(MembershipCountdownConfig.INSTALLED_VERSION_KEY, "1.2.3"));
 		restartPlugin();
 		advance(Duration.ofSeconds(1));
@@ -253,13 +255,13 @@ public class PluginUpdateNoticeTest extends PluginTestHarness
 	public void testModeNeitherConsumesNorWritesTheRecord()
 	{
 		existingCharacter(A);
-		startWithMarker("1.3.0");
+		startWithMarker("1.3.1");
 		loginA();
 		assertTrue(plugin.enterTestMode(new AdjustableClock(Clock.fixed(Instant.ofEpochSecond(T0), ZoneOffset.UTC), 0), () -> 14));
 		plugin.restartTestMode(new AdjustableClock(Clock.fixed(Instant.ofEpochSecond(T0), ZoneOffset.UTC), 0), () -> 3);
 		plugin.exitTestMode();
 		verifyNotices(0);
-		assertEquals("1.3.0", config.get(MARKER));
+		assertEquals("1.3.1", config.get(MARKER));
 		assertNull("no record in the TEST MODE data", config.get(A + "." + MembershipCountdownPlugin.TEST_MODE_GROUP + "."
 			+ MembershipCountdownConfig.INSTALLED_VERSION_KEY));
 		for (String key : config.keySet())
@@ -273,7 +275,7 @@ public class PluginUpdateNoticeTest extends PluginTestHarness
 	public void theNoticeChangesNoCharacterData()
 	{
 		existingCharacter(A);
-		startWithMarker("1.3.0");
+		startWithMarker("1.3.1");
 		loginA();
 		Map<String, String> before = characterData(A);
 		config.put(MARKER, "1.2.3");
